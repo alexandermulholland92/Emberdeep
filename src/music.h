@@ -2,7 +2,8 @@
    music.h : the soundtrack, synthesised live.
 
    A port of the browser build's PART 0c: an exploring track per floor and
-   a boss-fight track in the same key, crossfaded, plus one-shot stings.
+   a boss-fight track in the same key, crossfaded, plus one-shot stings and
+   the sound effects for every attack and hit.
    Nothing is loaded from disk - every note is made by a small software
    synthesiser (music.c) mixing into one stereo audio port.
 
@@ -26,6 +27,12 @@ void  music_set_rage(float r);        /* 0..1: how far the boss is worn down */
 void  music_sting(int kind);
 void  music_set_volume(float v);      /* 0..1 */
 float music_volume(void);
+
+/* Sound effects: one of the SFX_ ids from sfx_bank.h (the browser's
+   SFX_BANK), at gain 0..1, on their own level beside the music's. */
+void  music_sfx(int id, float gain);
+void  music_set_sfx_volume(float v);  /* 0..1 */
+float music_sfx_volume(void);
 
 /* Synth core: render `frames` stereo frames (interleaved L/R) from the
    current state. Called by the audio thread on the Vita, by the harness

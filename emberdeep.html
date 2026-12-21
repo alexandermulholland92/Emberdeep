@@ -95,13 +95,15 @@
     color:#e8d6a8; font-size:16px; line-height:32px; text-align:center; padding:0; cursor:pointer;
     box-shadow:0 2px 10px rgba(0,0,0,.5); touch-action:manipulation; }
   #sound-btn.off { color:#7d7462; }
-  #sound-panel { position:absolute; top:236px; right:12px; z-index:25; width:180px; padding:10px 12px;
+  #sound-panel { position:absolute; top:236px; right:12px; z-index:25; width:200px; padding:10px 12px;
     border-radius:6px; border:1px solid rgba(200,178,128,.35); background:rgba(10,8,14,.92);
     color:#e8d6a8; font-size:11px; letter-spacing:1px; box-shadow:0 4px 16px rgba(0,0,0,.6);
     display:none; touch-action:manipulation; }
   #sound-panel.open { display:block; }
   #sound-panel .row { display:flex; align-items:center; gap:8px; }
-  #sound-vol { flex:1; accent-color:#c8a24e; touch-action:pan-x; }
+  #sound-panel .row + .row { margin-top:6px; }
+  #sound-panel .row .tf { width:58px; }
+  #sound-vol, #sound-sfx { flex:1; min-width:0; accent-color:#c8a24e; touch-action:pan-x; }
   #sound-mute { margin-top:9px; width:100%; padding:6px 0; border-radius:4px; border:1px solid rgba(200,178,128,.4);
     background:rgba(60,40,24,.8); color:#f0e2bc; font-size:11px; letter-spacing:1.2px; cursor:pointer; }
 
@@ -194,10 +196,12 @@
   <div id="floor-tag"></div>
   <div id="minimap-wrap"><canvas id="minimap" width="192" height="192"></canvas></div>
 
-  <button id="sound-btn" type="button" aria-label="Music volume">&#9835;</button>
-  <div id="sound-panel" role="dialog" aria-label="Music">
+  <button id="sound-btn" type="button" aria-label="Sound">&#9835;</button>
+  <div id="sound-panel" role="dialog" aria-label="Sound">
     <div class="row"><span class="tf">MUSIC</span>
       <input id="sound-vol" type="range" min="0" max="100" step="1" aria-label="Music volume"></div>
+    <div class="row"><span class="tf">EFFECTS</span>
+      <input id="sound-sfx" type="range" min="0" max="100" step="1" aria-label="Effects volume"></div>
     <button id="sound-mute" type="button" class="tf">Mute</button>
   </div>
 
@@ -1230,15 +1234,151 @@ function themeSurfaces(key) {
 //  the two crossfade when a fight starts and ends.
 // ===================================================================
 
+// ---------- sound effects ----------
+// Every attack and hit has a short synthesised sound. A sound is a few
+// layers, each one an oscillator or a burst of noise with its own pitch
+// sweep, filter sweep and envelope, laid over each other:
+//   [delay, wave, f0, f1, glide, filter, fc0, fc1, ftau, q, attack, hold, release, vol]
+//   wave   0 sine, 1 triangle, 2 saw, 3 square, 4 noise
+//   pitch  starts at f0 and slides to f1 over `glide` seconds (0: holds f0)
+//   filter 0 none, 1 lowpass, 2 bandpass, 3 highpass; the cutoff starts at
+//          fc0 and eases toward fc1 with time constant ftau. q is the
+//          resonance in dB for low/highpass and plain Q for bandpass, as
+//          Web Audio takes them.
+// v is how far the pitch wanders from one play to the next.
+// The Vita build plays this same table: src/sfx_bank.h is generated from it
+// (`make sfxbank`), and `make sfxcheck` fails if the two drift apart.
+var SFX_BANK = {
+  // --- the player's attacks ---
+  swing:       { v: 0.07, l: [[0, 4, 0, 0, 0, 2, 520, 2800, 0.05, 1.4, 0.02, 0.03, 0.2, 0.6],
+                              [0, 0, 220, 130, 0.12, 0, 0, 0, 0, 0, 0.005, 0, 0.16, 0.12]] },
+  bash:        { v: 0.04, l: [[0, 4, 0, 0, 0, 2, 450, 2200, 0.04, 1.2, 0.015, 0.01, 0.12, 0.4],
+                              [0.05, 0, 150, 60, 0.08, 0, 0, 0, 0, 0, 0.001, 0, 0.22, 0.45],
+                              [0.05, 0, 840, 830, 0.2, 0, 0, 0, 0, 0, 0.001, 0, 0.55, 0.16],
+                              [0.05, 0, 1330, 1320, 0.2, 0, 0, 0, 0, 0, 0.001, 0, 0.38, 0.1],
+                              [0.05, 4, 0, 0, 0, 3, 3200, 3200, 0, 0.7, 0.001, 0, 0.09, 0.3]] },
+  whirl:       { v: 0.08, l: [[0, 4, 0, 0, 0, 2, 320, 2100, 0.08, 1.0, 0.04, 0.04, 0.22, 0.55],
+                              [0, 0, 180, 110, 0.18, 0, 0, 0, 0, 0, 0.02, 0.02, 0.18, 0.1]] },
+  bulwark:     { v: 0.0,  l: [[0, 0, 523, 1046, 0.4, 0, 0, 0, 0, 0, 0.02, 0.1, 0.8, 0.12],
+                              [0.06, 1, 784, 1568, 0.4, 0, 0, 0, 0, 0, 0.02, 0.08, 0.7, 0.08],
+                              [0, 4, 0, 0, 0, 3, 5000, 5000, 0, 0.7, 0.12, 0.05, 0.6, 0.07],
+                              [0, 0, 110, 165, 0.3, 0, 0, 0, 0, 0, 0.01, 0.05, 0.3, 0.25]] },
+  bolt:        { v: 0.08, l: [[0, 4, 0, 0, 0, 2, 900, 3200, 0.04, 2.0, 0.005, 0, 0.16, 0.55],
+                              [0, 0, 300, 950, 0.08, 0, 0, 0, 0, 0, 0.003, 0, 0.12, 0.15]] },
+  fireball:    { v: 0.06, l: [[0, 4, 0, 0, 0, 1, 400, 2600, 0.1, 1.0, 0.02, 0.05, 0.4, 0.55],
+                              [0, 0, 120, 260, 0.2, 0, 0, 0, 0, 0, 0.01, 0.05, 0.3, 0.3]] },
+  explode:     { v: 0.06, l: [[0, 0, 140, 48, 0.2, 0, 0, 0, 0, 0, 0.002, 0, 0.5, 0.65],
+                              [0, 4, 0, 0, 0, 1, 2600, 380, 0.12, 0.7, 0.002, 0.02, 0.5, 0.5]] },
+  nova:        { v: 0.03, l: [[0, 4, 0, 0, 0, 3, 6000, 2400, 0.2, 0.7, 0.005, 0.02, 0.7, 0.32],
+                              [0, 0, 180, 70, 0.12, 0, 0, 0, 0, 0, 0.002, 0, 0.25, 0.4],
+                              [0, 0, 1568, 1568, 0, 0, 0, 0, 0, 0, 0.002, 0, 1.0, 0.07],
+                              [0.03, 0, 2093, 2093, 0, 0, 0, 0, 0, 0, 0.002, 0, 0.9, 0.06],
+                              [0.07, 0, 2637, 2637, 0, 0, 0, 0, 0, 0, 0.002, 0, 0.8, 0.05]] },
+  meteor_fall: { v: 0.04, l: [[0, 0, 1800, 480, 0.9, 0, 0, 0, 0, 0, 0.12, 0.65, 0.2, 0.08],
+                              [0, 4, 0, 0, 0, 2, 2600, 700, 0.35, 3.0, 0.15, 0.6, 0.2, 0.12]] },
+  boom:        { v: 0.05, l: [[0, 0, 90, 34, 0.4, 0, 0, 0, 0, 0, 0.003, 0, 1.0, 0.9],
+                              [0, 4, 0, 0, 0, 1, 1300, 190, 0.25, 0.7, 0.003, 0.03, 1.0, 0.6],
+                              [0, 4, 0, 0, 0, 2, 2400, 900, 0.1, 1.0, 0.002, 0, 0.25, 0.25]] },
+  shot:        { v: 0.06, l: [[0, 1, 330, 300, 0.05, 0, 0, 0, 0, 0, 0.002, 0, 0.25, 0.22],
+                              [0, 4, 0, 0, 0, 2, 1800, 1800, 0, 3.0, 0.001, 0, 0.05, 0.25],
+                              [0.02, 4, 0, 0, 0, 2, 2000, 3600, 0.05, 1.5, 0.01, 0, 0.1, 0.16]] },
+  volley:      { v: 0.05, l: [[0, 1, 330, 300, 0.05, 0, 0, 0, 0, 0, 0.002, 0, 0.25, 0.18],
+                              [0.035, 1, 349, 318, 0.05, 0, 0, 0, 0, 0, 0.002, 0, 0.25, 0.16],
+                              [0.07, 1, 311, 284, 0.05, 0, 0, 0, 0, 0, 0.002, 0, 0.25, 0.16],
+                              [0, 4, 0, 0, 0, 2, 1800, 1800, 0, 3.0, 0.001, 0, 0.05, 0.22],
+                              [0.07, 4, 0, 0, 0, 2, 1700, 1700, 0, 3.0, 0.001, 0, 0.05, 0.2],
+                              [0.03, 4, 0, 0, 0, 2, 2000, 3600, 0.08, 1.2, 0.02, 0.03, 0.12, 0.2]] },
+  dash:        { v: 0.05, l: [[0, 4, 0, 0, 0, 2, 600, 3600, 0.1, 0.8, 0.05, 0.1, 0.25, 0.48],
+                              [0, 0, 200, 620, 0.25, 0, 0, 0, 0, 0, 0.03, 0.05, 0.22, 0.07]] },
+  trap_set:    { v: 0.03, l: [[0, 3, 1200, 1200, 0, 1, 3000, 3000, 0, 0, 0.001, 0, 0.04, 0.12],
+                              [0.07, 3, 900, 900, 0, 1, 3000, 3000, 0, 0, 0.001, 0, 0.04, 0.1],
+                              [0.07, 0, 140, 90, 0.05, 0, 0, 0, 0, 0, 0.001, 0, 0.08, 0.3]] },
+  trap_spring: { v: 0.06, l: [[0, 4, 0, 0, 0, 2, 650, 200, 0.1, 3.0, 0.004, 0.02, 0.35, 0.55],
+                              [0, 0, 300, 90, 0.2, 0, 0, 0, 0, 0, 0.002, 0, 0.3, 0.32]] },
+
+  // --- hits landing on enemies, by what the enemy is made of ---
+  hit_flesh:   { v: 0.08, l: [[0, 0, 165, 70, 0.07, 0, 0, 0, 0, 0, 0.001, 0, 0.14, 0.6],
+                              [0, 4, 0, 0, 0, 1, 1500, 400, 0.04, 0.7, 0.001, 0, 0.1, 0.45]] },
+  hit_bone:    { v: 0.08, l: [[0, 0, 1100, 880, 0.03, 0, 0, 0, 0, 0, 0.001, 0, 0.08, 0.25],
+                              [0, 4, 0, 0, 0, 2, 2500, 2500, 0, 4.0, 0.001, 0, 0.07, 0.45],
+                              [0, 0, 380, 360, 0.05, 0, 0, 0, 0, 0, 0.001, 0, 0.11, 0.25]] },
+  hit_ghost:   { v: 0.08, l: [[0, 4, 0, 0, 0, 2, 1300, 420, 0.1, 5.0, 0.003, 0, 0.3, 0.7],
+                              [0, 0, 660, 330, 0.25, 0, 0, 0, 0, 0, 0.003, 0, 0.3, 0.16],
+                              [0, 0, 140, 70, 0.06, 0, 0, 0, 0, 0, 0.001, 0, 0.1, 0.3]] },
+  hit_ember:   { v: 0.08, l: [[0, 4, 0, 0, 0, 3, 2600, 2600, 0, 0.7, 0.002, 0.02, 0.28, 0.3],
+                              [0, 0, 150, 70, 0.08, 0, 0, 0, 0, 0, 0.001, 0, 0.12, 0.45]] },
+  hit_stone:   { v: 0.08, l: [[0, 0, 115, 60, 0.06, 0, 0, 0, 0, 0, 0.001, 0, 0.15, 0.6],
+                              [0, 4, 0, 0, 0, 1, 900, 600, 0.05, 0.7, 0.001, 0, 0.2, 0.5],
+                              [0, 4, 0, 0, 0, 2, 3000, 3000, 0, 2.0, 0.001, 0, 0.05, 0.2]] },
+  hit_chitin:  { v: 0.08, l: [[0, 4, 0, 0, 0, 2, 3200, 3200, 0, 3.0, 0.001, 0, 0.06, 0.42],
+                              [0, 0, 240, 120, 0.05, 0, 0, 0, 0, 0, 0.001, 0, 0.08, 0.35]] },
+  crit:        { v: 0.03, l: [[0, 1, 1760, 1760, 0, 0, 0, 0, 0, 0, 0.001, 0, 0.25, 0.1],
+                              [0, 4, 0, 0, 0, 3, 6000, 6000, 0, 0.7, 0.001, 0, 0.06, 0.22]] },
+  kill:        { v: 0.08, l: [[0, 0, 220, 55, 0.4, 0, 0, 0, 0, 0, 0.003, 0, 0.45, 0.35],
+                              [0, 4, 0, 0, 0, 1, 800, 150, 0.2, 0.7, 0.003, 0.02, 0.4, 0.3]] },
+  boss_fall:   { v: 0.0,  l: [[0, 0, 80, 25, 1.2, 0, 0, 0, 0, 0, 0.005, 0.1, 1.5, 0.9],
+                              [0, 4, 0, 0, 0, 1, 600, 100, 0.5, 0.7, 0.005, 0.1, 1.5, 0.6],
+                              [0, 2, 98, 62, 1.0, 1, 900, 300, 0.4, 3.0, 0.05, 0.3, 0.8, 0.12]] },
+
+  // --- hits landing on the player ---
+  hurt:        { v: 0.06, l: [[0, 0, 130, 60, 0.1, 0, 0, 0, 0, 0, 0.001, 0, 0.2, 0.7],
+                              [0, 4, 0, 0, 0, 1, 1800, 500, 0.05, 0.7, 0.001, 0, 0.15, 0.45],
+                              [0, 3, 220, 150, 0.1, 1, 900, 900, 0, 0, 0.004, 0.02, 0.12, 0.08]] },
+  guard:       { v: 0.04, l: [[0, 0, 900, 890, 0.2, 0, 0, 0, 0, 0, 0.001, 0, 0.45, 0.16],
+                              [0, 0, 1440, 1430, 0.2, 0, 0, 0, 0, 0, 0.001, 0, 0.3, 0.1],
+                              [0, 4, 0, 0, 0, 3, 3000, 3000, 0, 0.7, 0.001, 0, 0.08, 0.3],
+                              [0, 0, 120, 70, 0.06, 0, 0, 0, 0, 0, 0.001, 0, 0.12, 0.35]] },
+  dodge:       { v: 0.06, l: [[0, 4, 0, 0, 0, 2, 2500, 4200, 0.05, 1.5, 0.01, 0, 0.12, 0.28]] },
+
+  // --- the enemies' attacks ---
+  e_swing:     { v: 0.08, l: [[0, 4, 0, 0, 0, 2, 420, 1900, 0.05, 1.5, 0.02, 0.02, 0.15, 0.55]] },
+  e_bite:      { v: 0.08, l: [[0, 4, 0, 0, 0, 2, 2800, 2800, 0, 2.0, 0.002, 0, 0.05, 0.3],
+                              [0.06, 4, 0, 0, 0, 2, 2600, 2600, 0, 2.0, 0.002, 0, 0.05, 0.3],
+                              [0, 0, 200, 120, 0.08, 0, 0, 0, 0, 0, 0.002, 0, 0.08, 0.2]] },
+  e_heavy:     { v: 0.06, l: [[0, 4, 0, 0, 0, 2, 220, 950, 0.1, 1.0, 0.05, 0.05, 0.3, 0.58],
+                              [0, 0, 72, 45, 0.2, 0, 0, 0, 0, 0, 0.02, 0.05, 0.3, 0.3]] },
+  e_bow:       { v: 0.06, l: [[0, 1, 250, 230, 0.05, 0, 0, 0, 0, 0, 0.002, 0, 0.25, 0.2],
+                              [0, 4, 0, 0, 0, 2, 1600, 1600, 0, 3.0, 0.001, 0, 0.05, 0.2]] },
+  e_hex:       { v: 0.05, l: [[0, 0, 440, 880, 0.3, 0, 0, 0, 0, 0, 0.05, 0.05, 0.4, 0.08],
+                              [0, 0, 466, 932, 0.3, 0, 0, 0, 0, 0, 0.05, 0.05, 0.4, 0.07],
+                              [0, 4, 0, 0, 0, 2, 800, 2400, 0.2, 4.0, 0.05, 0.05, 0.4, 0.18]] },
+  e_spit:      { v: 0.06, l: [[0, 4, 0, 0, 0, 2, 700, 2100, 0.05, 1.5, 0.005, 0.02, 0.25, 0.38],
+                              [0, 0, 200, 520, 0.12, 0, 0, 0, 0, 0, 0.003, 0, 0.15, 0.12]] },
+
+  // --- the bosses' specials ---
+  b_roar:      { v: 0.03, l: [[0, 2, 110, 78, 0.6, 1, 600, 1300, 0.2, 4.0, 0.1, 0.3, 0.4, 0.16],
+                              [0, 2, 116, 83, 0.6, 1, 600, 1300, 0.2, 4.0, 0.1, 0.3, 0.4, 0.14],
+                              [0, 4, 0, 0, 0, 2, 500, 500, 0, 1.0, 0.1, 0.3, 0.4, 0.18]] },
+  b_cleave:    { v: 0.04, l: [[0, 4, 0, 0, 0, 2, 250, 1900, 0.08, 1.0, 0.06, 0.05, 0.35, 0.62],
+                              [0, 0, 90, 48, 0.2, 0, 0, 0, 0, 0, 0.02, 0.02, 0.3, 0.42]] },
+  b_horn:      { v: 0.0,  l: [[0, 2, 147, 147, 0, 1, 500, 1100, 0.15, 2.0, 0.15, 0.55, 0.4, 0.12],
+                              [0, 2, 220, 220, 0, 1, 500, 1100, 0.15, 2.0, 0.15, 0.55, 0.4, 0.08],
+                              [0.75, 2, 147, 131, 0.3, 1, 900, 500, 0.2, 2.0, 0.08, 0.2, 0.4, 0.1]] },
+  slam:        { v: 0.04, l: [[0, 0, 72, 30, 0.3, 0, 0, 0, 0, 0, 0.002, 0, 0.7, 1.0],
+                              [0, 4, 0, 0, 0, 1, 700, 120, 0.2, 0.7, 0.002, 0.02, 0.6, 0.6],
+                              [0, 4, 0, 0, 0, 2, 220, 220, 0, 1.0, 0.002, 0, 0.3, 0.3]] },
+  stomp:       { v: 0.05, l: [[0, 0, 80, 38, 0.2, 0, 0, 0, 0, 0, 0.002, 0, 0.4, 0.75],
+                              [0, 4, 0, 0, 0, 1, 500, 120, 0.15, 0.7, 0.002, 0, 0.35, 0.35]] },
+  shards:      { v: 0.04, l: [[0, 4, 0, 0, 0, 3, 3000, 3000, 0, 0.7, 0.001, 0, 0.25, 0.35],
+                              [0, 0, 1800, 1200, 0.1, 0, 0, 0, 0, 0, 0.001, 0, 0.2, 0.1],
+                              [0, 0, 2400, 2400, 0, 0, 0, 0, 0, 0, 0.001, 0, 0.15, 0.08],
+                              [0.04, 1, 1300, 1300, 0, 0, 0, 0, 0, 0, 0.001, 0, 0.15, 0.08],
+                              [0, 0, 160, 80, 0.1, 0, 0, 0, 0, 0, 0.001, 0, 0.15, 0.4]] },
+  b_nova:      { v: 0.03, l: [[0, 4, 0, 0, 0, 1, 300, 3000, 0.15, 1.0, 0.05, 0.2, 0.8, 0.7],
+                              [0, 0, 60, 40, 0.5, 0, 0, 0, 0, 0, 0.02, 0.1, 0.8, 0.5]] }
+};
+// end SFX_BANK
+
 var Music = (function () {
   var AC = (typeof window !== 'undefined') && (window.AudioContext || window.webkitAudioContext);
-  var ctx = null, bus = null, verbIn = null, echoIn = null, echoDelay = null, noiseBuf = null;
+  var ctx = null, bus = null, sfxBus = null, verbIn = null, echoIn = null, echoDelay = null, noiseBuf = null;
   var virtualNow = null;           // offline rendering drives the clock itself
   var STORE = 'emberdeep.audio';
-  var prefs = { vol: 0.6, muted: false };
+  var prefs = { vol: 0.6, sfx: 0.7, muted: false };
   try {
     var saved = JSON.parse(window.localStorage.getItem(STORE) || 'null');
     if (saved && typeof saved.vol === 'number') prefs.vol = cl01(saved.vol);
+    if (saved && typeof saved.sfx === 'number') prefs.sfx = cl01(saved.sfx);
     if (saved) prefs.muted = !!saved.muted;
   } catch (e) { /* private mode: keep the defaults */ }
   function savePrefs() {
@@ -1282,6 +1422,10 @@ var Music = (function () {
     bus = ctx.createGain();
     bus.gain.value = level();
     bus.connect(comp);
+    // sound effects go straight to the compressor, dry, on their own level
+    sfxBus = ctx.createGain();
+    sfxBus.gain.value = sfxLevel();
+    sfxBus.connect(comp);
 
     // a long dark hall reverb, generated rather than loaded
     var verb = ctx.createConvolver();
@@ -1319,6 +1463,7 @@ var Music = (function () {
              ramp: { from: 0, to: 0, t0: 0, t1: 0 } };
   }
   function level() { return prefs.muted ? 0 : prefs.vol * prefs.vol * 0.9; }
+  function sfxLevel() { return prefs.muted ? 0 : prefs.sfx * prefs.sfx * 0.9; }
 
   // ---------- voices ----------
   function osc(type, f, t, end, detune) {
@@ -1554,6 +1699,45 @@ var Music = (function () {
     }
   }
 
+  // ---------- sound effects: one layer of a SFX_BANK entry ----------
+  var WAVES = ['sine', 'triangle', 'sawtooth', 'square'];
+  var FILTS = [null, 'lowpass', 'bandpass', 'highpass'];
+  function sfxLayer(L, t, pm, gain) {
+    var t0 = t + L[0], a = L[10], h = L[11], r = L[12];
+    var end = t0 + a + h + r * 1.25 + 0.05;
+    var src, node;
+    if (L[1] === 4) {
+      src = noise(t0, end);
+    } else {
+      src = osc(WAVES[L[1]], L[2] * pm, t0, end);
+      if (L[4] > 0 && L[3] !== L[2]) src.frequency.exponentialRampToValueAtTime(L[3] * pm, t0 + L[4]);
+    }
+    node = src;
+    if (L[5]) {
+      var f = ctx.createBiquadFilter();
+      f.type = FILTS[L[5]]; f.Q.value = L[9];
+      f.frequency.setValueAtTime(L[6] * pm, t0);
+      if (L[8] > 0 && L[7] !== L[6]) f.frequency.setTargetAtTime(L[7] * pm, t0, L[8]);
+      node.connect(f); node = f;
+    }
+    var g = amp(t0, a, L[13] * gain, h, r);
+    node.connect(g);
+    g.connect(sfxBus);
+  }
+  // the same sound can't restack more often than this, so a whirlwind
+  // through a crowd is one big hit rather than ten at once
+  var SFX_GAP = 0.045, sfxLast = {};
+  function sfx(id, gain) {
+    var def = SFX_BANK[id];
+    if (!ctx || !def || prefs.muted || prefs.sfx <= 0) return;
+    var t = now();
+    if (sfxLast[id] !== undefined && t - sfxLast[id] < SFX_GAP) return;
+    sfxLast[id] = t;
+    var pm = 1 + (Math.random() * 2 - 1) * def.v;
+    var g = (gain === undefined ? 1 : gain) * (0.9 + Math.random() * 0.2);
+    for (var i = 0; i < def.l.length; i++) sfxLayer(def.l[i], t + 0.005, pm, g);
+  }
+
   // ---------- transport ----------
   // the gain each fade starts from is worked out here rather than read back
   // from the AudioParam, which not every browser reports mid-ramp
@@ -1645,18 +1829,29 @@ var Music = (function () {
     },
     setRage: function (r) { rage = cl01(r); },
     sting: sting,
+    sfx: sfx,
     volume: function () { return prefs.vol; },
+    sfxVolume: function () { return prefs.sfx; },
+    setSfxVolume: function (v) {
+      prefs.sfx = cl01(v);
+      if (prefs.sfx > 0) prefs.muted = false;
+      savePrefs();
+      if (sfxBus) sfxBus.gain.setTargetAtTime(sfxLevel(), now(), 0.05);
+      if (bus) bus.gain.setTargetAtTime(level(), now(), 0.05);
+    },
     muted: function () { return prefs.muted; },
     setVolume: function (v) {
       prefs.vol = cl01(v);
       if (prefs.vol > 0) prefs.muted = false;
       savePrefs();
       if (bus) bus.gain.setTargetAtTime(level(), now(), 0.05);
+      if (sfxBus) sfxBus.gain.setTargetAtTime(sfxLevel(), now(), 0.05);
     },
     setMuted: function (m) {
       prefs.muted = !!m;
       savePrefs();
       if (bus) bus.gain.setTargetAtTime(level(), now(), 0.05);
+      if (sfxBus) sfxBus.gain.setTargetAtTime(sfxLevel(), now(), 0.05);
     },
     // offline rendering for tests: drive an OfflineAudioContext by hand
     _offline: function (oc) {
@@ -1719,11 +1914,13 @@ var mmCtx = el.minimap.getContext('2d');
 
 // ---------- sound control ----------
 var sndBtn = $('sound-btn'), sndPanel = $('sound-panel'), sndVol = $('sound-vol'), sndMute = $('sound-mute');
+var sndSfx = $('sound-sfx');
 function syncSoundUi() {
-  var off = Music.muted() || Music.volume() <= 0;
+  var off = Music.muted() || (Music.volume() <= 0 && Music.sfxVolume() <= 0);
   sndBtn.classList.toggle('off', off);
   sndBtn.innerHTML = off ? '&#215;' : '&#9835;';
   sndVol.value = String(Math.round(Music.volume() * 100));
+  sndSfx.value = String(Math.round(Music.sfxVolume() * 100));
   sndMute.textContent = Music.muted() ? 'Unmute' : 'Mute';
 }
 sndBtn.addEventListener('click', function () {
@@ -1734,6 +1931,11 @@ sndVol.addEventListener('input', function () {
   Music.setVolume(Number(sndVol.value) / 100);
   syncSoundUi();
 });
+sndSfx.addEventListener('input', function () {
+  Music.setSfxVolume(Number(sndSfx.value) / 100);
+  syncSoundUi();
+});
+sndSfx.addEventListener('change', function () { Music.sfx('swing'); });   // a sample at the new level
 sndMute.addEventListener('click', function () {
   Music.setMuted(!Music.muted());
   syncSoundUi();
@@ -3866,6 +4068,7 @@ function updateProjectiles(dt) {
           if (p.burn) applyStatus(e, 'burn', p.burn, 5);
           p.hitSet.push(e.id);
           if (p.splash) {
+            sfx('explode', p.obj.position);
             damageArea(p.obj.position, p.splash, p.splashDmg, { burn: p.burn, burnDps: 5 });
             shockwave(p.obj.position, p.splash * 0.9, p.color, 0.45);
             shake(0.25);
@@ -3912,6 +4115,7 @@ function updateTraps(dt) {
     }
     if (trigger || t.life <= 0) {
       if (trigger) {
+        sfx('trap_spring', t.pos);
         damageArea(t.pos, 2.7, t.dmg, { pois: 6, poisDps: 6, slow: 2.5, slowAmt: 0.35 });
         shockwave(t.pos, 3, 0xa8e05a, 0.5);
         burst(t.pos.clone().setY(0.4), 26, { type: 'venom', speed: 3, size: 0.09, life: 0.8 });
@@ -4279,12 +4483,36 @@ function flashModel(group, color) {
   }, 85);
 }
 
+// ---------- sound effects ----------
+// what a hit on each kind of enemy sounds like, by its gib type
+var HIT_SFX = { blood: 'hit_flesh', bone: 'hit_bone', soul: 'hit_ghost', fire: 'hit_ember',
+                rock: 'hit_stone', venom: 'hit_chitin' };
+// play a sound from SFX_BANK; given a position it fades with distance from
+// the player, so a fight across the room sits behind the one in your face
+function sfx(id, at, gain) {
+  var g = gain === undefined ? 1 : gain;
+  if (at && G.player) g *= clamp(1.25 - dist2D(at, G.player.obj.position) / 16, 0.3, 1);
+  Music.sfx(id, g);
+}
+function enemyAttackSfx(e) {
+  if (e.key === 'spider' || e.key === 'hound') return 'e_bite';
+  if (e.heavy) return 'e_heavy';
+  return 'e_swing';
+}
+function enemyShotSfx(e) {
+  if (e.key === 'wraith') return 'e_hex';
+  if (e.key === 'imp') return 'e_spit';
+  return 'e_bow';
+}
+
 // ---------- damage ----------
 function hurtEnemy(e, dmg, opts) {
   opts = opts || {};
   if (!e.alive || e.dying) return;
   e.hp -= dmg;
   if (!opts.silent) {
+    sfx(HIT_SFX[e.gib] || 'hit_flesh', e.obj.position);
+    if (opts.crit) sfx('crit', e.obj.position);
     flashModel(e.obj, opts.crit ? 0xffe08a : 0xffffff);
     burst(e.obj.position.clone().setY(0.9), opts.crit ? 13 : 6,
       { type: e.gib, speed: opts.crit ? 3.2 : 2.2, size: 0.07, spread: 0.2 });
@@ -4299,6 +4527,7 @@ function killEnemy(e) {
   e.deathT = e.isBoss ? 1.8 : 0.75;
   e.deathDur = e.deathT;
   G.kills++;
+  sfx(e.isBoss ? 'boss_fall' : 'kill', e.obj.position);
   burst(e.obj.position.clone().setY(0.9), e.isBoss ? 60 : 24,
     { type: e.gib, speed: e.isBoss ? 5 : 3.4, size: 0.09, spread: 0.3, life: 0.9 });
   burst(e.obj.position.clone().setY(0.4), 12,
@@ -4323,11 +4552,16 @@ function killEnemy(e) {
 function hurtPlayer(amount, isDot) {
   var p = G.player;
   if (!p.alive || G.transitioning) return;
-  if (p.invuln > 0) { popNumber(p.obj.position, 'dodge', 'heal'); return; }
+  if (p.invuln > 0) {
+    if (!isDot) sfx('dodge');
+    popNumber(p.obj.position, 'dodge', 'heal');
+    return;
+  }
   var dmg = Math.max(1, Math.round(amount * (p.guard > 0 ? (1 - p.guardAmt) : 1)));
   p.hp -= dmg;
   popNumber(p.obj.position, String(dmg), 'hurt');
   if (!isDot) {
+    sfx(p.guard > 0 ? 'guard' : 'hurt');
     burst(p.obj.position.clone().setY(1.0), 8, { type: 'blood', speed: 2.2, size: 0.07, spread: 0.2 });
     flash(el.hitFlash, 140);
     shake(0.3);
@@ -4395,11 +4629,13 @@ function runAbility(kind, p) {
   var fwd = forwardVec(p);
 
   if (kind === 'cleave') {
+    sfx('swing');
     swing(p, 1.5, 0.3);
     meleeArc(pos, p.facing, 2.7, 2.0, 0xfff0c0);
     if (coneHit(pos, p.facing, 2.7, 2.0, p.atk)) shake(0.16);
 
   } else if (kind === 'bash') {
+    sfx('bash');
     swing(p, 1.2, 0.28);
     p.dash = { t: 0.2, dir: fwd.clone(), speed: 12, hits: [], dmg: 0 };
     meleeArc(pos, p.facing, 2.6, 1.5, 0x9fd8ff);
@@ -4412,6 +4648,7 @@ function runAbility(kind, p) {
       (function (n) {
         schedule(n * 0.19, function () {
           if (!p.alive) return;
+          sfx('whirl');
           swing(p, 1.8, 0.2);
           meleeArc(p.obj.position, p.facing + n * 2.1, 3.3, 6.28, 0xffd9a0);
           damageArea(p.obj.position, 3.3, p.atk * 0.8, { knock: 0.35 });
@@ -4421,6 +4658,7 @@ function runAbility(kind, p) {
     }
 
   } else if (kind === 'bulwark') {
+    sfx('bulwark');
     p.guard = 4.5; p.guardAmt = 0.65;
     var heal = Math.round(p.maxHp * 0.25);
     p.hp = Math.min(p.maxHp, p.hp + heal);
@@ -4431,6 +4669,7 @@ function runAbility(kind, p) {
     showToast('Bulwark');
 
   } else if (kind === 'bolt') {
+    sfx('bolt');
     swing(p, 1.1, 0.26);
     spawnProjectile({
       pos: pos.clone().add(new THREE.Vector3(0, 1.1, 0)).addScaledVector(fwd, 0.7),
@@ -4439,6 +4678,7 @@ function runAbility(kind, p) {
     });
 
   } else if (kind === 'fireball') {
+    sfx('fireball');
     swing(p, 1.3, 0.34);
     spawnProjectile({
       pos: pos.clone().add(new THREE.Vector3(0, 1.1, 0)).addScaledVector(fwd, 0.8),
@@ -4449,6 +4689,7 @@ function runAbility(kind, p) {
     shake(0.12);
 
   } else if (kind === 'nova') {
+    sfx('nova');
     shockwave(pos, 4.6, 0x9fdcff, 0.6);
     burst(pos.clone().setY(0.5), 40, { type: 'frost', speed: 4, size: 0.09, life: 0.8, grav: -2 });
     damageArea(pos, 4.4, p.atk * 0.9, { slow: 3.5, slowAmt: 0.55 });
@@ -4463,8 +4704,10 @@ function runAbility(kind, p) {
     mark.position.set(target.x, 0.14, target.z);
     scene.add(mark);
     showToast('Meteor falling');
+    sfx('meteor_fall', target);
     schedule(0.95, function () {
       scene.remove(mark); mat.dispose(); mark.geometry.dispose();
+      sfx('boom', target);
       damageArea(target, 3.4, p.atk * 3.0, { burn: 5, burnDps: 7, knock: 1.2 });
       shockwave(target, 7, 0xff8a3a, 0.7);
       burst(target.clone().setY(0.4), 55, { type: 'fire', speed: 6, size: 0.12, life: 1.0, grav: -4 });
@@ -4473,6 +4716,7 @@ function runAbility(kind, p) {
     });
 
   } else if (kind === 'shot') {
+    sfx('shot');
     swing(p, 1.0, 0.24);
     spawnProjectile({
       pos: pos.clone().add(new THREE.Vector3(0, 1.05, 0)).addScaledVector(fwd, 0.7),
@@ -4481,6 +4725,7 @@ function runAbility(kind, p) {
     });
 
   } else if (kind === 'volley') {
+    sfx('volley');
     swing(p, 1.2, 0.3);
     [-0.24, 0, 0.24].forEach(function (off) {
       var d = new THREE.Vector3(Math.sin(p.facing + off), 0, Math.cos(p.facing + off));
@@ -4493,12 +4738,14 @@ function runAbility(kind, p) {
     shake(0.1);
 
   } else if (kind === 'dash') {
+    sfx('dash');
     p.dash = { t: 0.26, dir: fwd.clone(), speed: 17, hits: [], dmg: p.atk * 1.4 };
     p.invuln = Math.max(p.invuln, 0.42);
     burst(pos.clone().setY(0.7), 22, { type: 'soul', speed: 2.4, size: 0.08, life: 0.5, grav: -1 });
     shake(0.18);
 
   } else if (kind === 'trap') {
+    sfx('trap_set');
     spawnTrap(pos.clone(), p.atk * 1.5);
     burst(pos.clone().setY(0.3), 14, { type: 'venom', speed: 1.4, size: 0.07, life: 0.5 });
     showToast('Trap armed');
@@ -4672,6 +4919,7 @@ function updateEnemies(dt) {
       if (e.attackCd <= 0 && d <= (e.ai === 'ranged' ? e.def.range : e.range + 0.25)) {
         e.attackCd = e.cd;
         swing(e, 1.4, 0.3);
+        sfx(e.ai === 'ranged' && e.shot ? enemyShotSfx(e) : enemyAttackSfx(e), e.obj.position);
         if (e.ai === 'ranged' && e.shot) {
           var dir = new THREE.Vector3(
             p.obj.position.x - e.obj.position.x, 0, p.obj.position.z - e.obj.position.z);
@@ -4688,6 +4936,7 @@ function updateEnemies(dt) {
               if (dist2D(ent.obj.position, p.obj.position) <= ent.range + 0.7) {
                 hurtPlayer(ent.dmg);
                 if (ent.heavy) {
+                  sfx('stomp', ent.obj.position, 0.6);
                   shockwave(ent.obj.position, 2.4, 0xff8a3a, 0.4);
                   shake(0.3);
                 }
@@ -4759,6 +5008,7 @@ function updateBoss(e, dt, d) {
     if (e.attackCd <= 0 && d <= e.range + 0.4) {
       e.attackCd = e.cd;
       swing(e, 1.6, 0.32);
+      sfx('e_heavy', e.obj.position);
       schedule(0.16, function () {
         if (!e.alive || !p.alive) return;
         if (dist2D(e.obj.position, p.obj.position) <= e.range + 0.9) hurtPlayer(e.dmg);
@@ -4795,15 +5045,18 @@ function execBossAttack(e, name) {
   if (name === 'charge') {
     var dir = new THREE.Vector3(p.obj.position.x - here.x, 0, p.obj.position.z - here.z).normalize();
     e.charge = { t: 0.75, dir: dir, speed: 15, hit: false };
+    sfx('b_roar', here);
     shake(0.35);
 
   } else if (name === 'cleave') {
+    sfx('b_cleave', here);
     meleeArc(here, e.obj.rotation.y, 4.0, 2.2, 0xff9a6a);
     if (dist2D(here, p.obj.position) < 4.0) { hurtPlayer(e.dmg * 1.3); knockbackPlayer(here, 1.2); }
     burst(here.clone().setY(0.6), 20, { type: 'dust', speed: 3, size: 0.1, life: 0.6 });
     shake(0.5);
 
   } else if (name === 'summon') {
+    sfx('b_horn', here);
     for (var i = 0; i < 3; i++) {
       var a = (i / 3) * Math.PI * 2;
       var sx = here.x + Math.cos(a) * 2.6, sz = here.z + Math.sin(a) * 2.6;
@@ -4816,12 +5069,14 @@ function execBossAttack(e, name) {
     showToast('Reinforcements!');
 
   } else if (name === 'slam') {
+    sfx('slam', here);
     shockwave(here, 9, 0xd8d2bd, 0.7);
     burst(here.clone().setY(0.2), 40, { type: 'rock', speed: 5, size: 0.11, life: 0.8 });
     if (dist2D(here, p.obj.position) < 5.5) { hurtPlayer(e.dmg * 1.5); knockbackPlayer(here, 2.0); }
     shake(0.9); hitStop(0.06);
 
   } else if (name === 'shards') {
+    sfx('shards', here);
     for (var s = 0; s < 8; s++) {
       var ang = (s / 8) * Math.PI * 2;
       spawnProjectile({
@@ -4839,6 +5094,7 @@ function execBossAttack(e, name) {
         schedule(n * 0.35, function () {
           if (!e.alive) return;
           var c = e.obj.position.clone();
+          sfx('stomp', c);
           shockwave(c, 4 + n * 2.5, 0xd8d2bd, 0.5);
           var reach = 3 + n * 1.8;
           if (dist2D(c, p.obj.position) < reach) hurtPlayer(e.dmg * 0.7);
@@ -4848,6 +5104,7 @@ function execBossAttack(e, name) {
     }
 
   } else if (name === 'nova') {
+    sfx('b_nova', here);
     shockwave(here, 12, 0xff7a22, 0.8);
     burst(here.clone().setY(0.6), 60, { type: 'fire', speed: 7, size: 0.11, life: 0.9, grav: -3 });
     if (dist2D(here, p.obj.position) < 6.5) {
@@ -4868,8 +5125,10 @@ function execBossAttack(e, name) {
           mark.rotation.x = -Math.PI / 2;
           mark.position.set(target.x, 0.14, target.z);
           scene.add(mark);
+          sfx('meteor_fall', target, 0.7);
           schedule(0.75, function () {
             scene.remove(mark); mat.dispose(); mark.geometry.dispose();
+            sfx('boom', target, 0.85);
             shockwave(target, 5, 0xff8a3a, 0.5);
             burst(target.clone().setY(0.4), 34, { type: 'fire', speed: 5, size: 0.11, life: 0.8, grav: -3 });
             if (dist2D(target, p.obj.position) < 2.8) {

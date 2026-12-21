@@ -723,13 +723,18 @@ static void draw_hud(void) {
 }
 
 static void draw_pause_screen(void) {
-    static const char *kItem[PAUSE_COUNT] = { "RESUME", "SAVE", "MUSIC", "QUIT" };
+    static const char *kItem[PAUSE_COUNT] = { "RESUME", "SAVE", "MUSIC", "EFFECTS", "QUIT" };
+    static const char *kLevel[4] = { "OFF", "LOW", "MID", "HIGH" };
     const char *title = "PAUSED";
-    float mv = music_volume();
-    const char *mlabel = mv <= 0.01f ? "MUSIC  OFF" : mv < 0.45f ? "MUSIC  LOW"
-                       : mv < 0.7f ? "MUSIC  MID" : "MUSIC  HIGH";
+    float mv = music_volume(), ev = music_sfx_volume();
+    int ml = mv <= 0.01f ? 0 : mv < 0.45f ? 1 : mv < 0.7f ? 2 : 3;
+    int el = ev <= 0.01f ? 0 : ev < 0.45f ? 1 : ev < 0.7f ? 2 : 3;
+    char mlabel[24], elabel[24];
     const char *hint  = "UP/DOWN CHOOSE   X SELECT   O RESUME";
     int i;
+
+    snprintf(mlabel, sizeof mlabel, "MUSIC  %s", kLevel[ml]);
+    snprintf(elabel, sizeof elabel, "EFFECTS  %s", kLevel[el]);
 
     /* dim the frozen scene rather than hide it */
     hud_rect(0.f, 0.f, (float)SCR_W, (float)SCR_H, 0.02f, 0.02f, 0.04f, 0.62f);
@@ -738,20 +743,21 @@ static void draw_pause_screen(void) {
              0.93f, 0.81f, 0.55f, 1.f);
 
     for (i = 0; i < PAUSE_COUNT; i++) {
-        float y = 196.f + i * 62.f;
+        float y = 180.f + i * 50.f;
         int sel = (G.pausePick == i);
-        hud_rect(330.f, y - 12.f, 300.f, 46.f,
+        const char *label = i == PAUSE_MUSIC ? mlabel : i == PAUSE_EFFECTS ? elabel : kItem[i];
+        hud_rect(330.f, y - 10.f, 300.f, 40.f,
                  sel ? 0.20f : 0.09f, sel ? 0.15f : 0.08f, sel ? 0.10f : 0.10f, 0.9f);
-        hud_text(356.f, y, 2.4f, i == PAUSE_MUSIC ? mlabel : kItem[i],
+        hud_text(356.f, y, 2.4f, label,
                  sel ? 1.f : 0.75f, sel ? 0.88f : 0.70f, sel ? 0.55f : 0.58f, 1.f);
     }
 
     /* whether the last save actually landed */
     if (G.pauseNote)
-        hud_text(((float)SCR_W - text_w(G.pauseNote, 1.9f)) * 0.5f, 400.f, 1.9f,
+        hud_text(((float)SCR_W - text_w(G.pauseNote, 1.9f)) * 0.5f, 428.f, 1.9f,
                  G.pauseNote, 0.72f, 0.88f, 0.62f, 1.f);
 
-    hud_text(((float)SCR_W - text_w(hint, 1.6f)) * 0.5f, 452.f, 1.6f, hint,
+    hud_text(((float)SCR_W - text_w(hint, 1.6f)) * 0.5f, 468.f, 1.6f, hint,
              0.66f, 0.62f, 0.52f, 1.f);
 }
 

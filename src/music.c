@@ -14,6 +14,8 @@
    audio thread applies them at the next block boundary.
    ========================================================== */
 #include "music.h"
+#define SFX_BANK_TABLE
+#include "sfx_bank.h"
 #include <math.h>
 #include <string.h>
 
@@ -23,7 +25,7 @@
 #endif
 
 #define FS        ((float)MUSIC_RATE)
-#define MAX_VOICES 72
+#define MAX_VOICES 104             /* the soundtrack, plus room for a fight's sound effects */
 #define CTRL      16               /* control-rate block, in samples */
 #define TWO_PI    6.28318530717958647692f
 
@@ -88,7 +90,7 @@ static float q_of_db(float db) { return powf(10.f, db / 20.f) * 0.7071f; }
 
 /* ---------------- voices ---------------- */
 enum { W_SINE, W_TRI, W_SAW, W_SQUARE, W_NOISE };
-enum { T_EXPLORE, T_BOSS, T_MASTER, T_COUNT };
+enum { T_EXPLORE, T_BOSS, T_MASTER, T_SFX, T_COUNT };
 
 typedef struct {
     int   on;
@@ -401,6 +403,47 @@ static void sting_play(int kind) {
     }
 }
 
+/* ---------------- sound effects ---------------- */
+/* one layer of a sound from the browser's SFX_BANK (sfx_bank.h is generated
+   from it): an oscillator or noise with a pitch slide, a filter sweep and an
+   envelope, voice for voice what the browser's sfxLayer() builds */
+static void sfx_layer(const float *L, long long t, float pm, float gain) {
+    static const int kWave[4] = { W_SINE, W_TRI, W_SAW, W_SQUARE };
+    int wave = (int)L[1], ft = (int)L[5];
+    float a = L[10], h = L[11], r = L[12];
+    Voice *v = voice_new(t + (long long)(L[0] * FS + 0.5f), a + h + r * 1.25f + 0.05f, T_SFX);
+    if (wave == 4) {
+        osc_add(v, W_NOISE, 0.f, 1.f, 0.f);
+    } else {
+        osc_add(v, kWave[wave & 3], L[2] * pm, 1.f, 0.f);
+        if (L[4] > 0.f && L[3] != L[2] && L[2] > 0.f) {     /* exponential slide, as the browser's ramp */
+            v->pitchN = (int)(L[4] * FS);
+            if (v->pitchN > 0) v->pitchK = powf(L[3] / L[2], 1.f / (float)v->pitchN);
+        }
+    }
+    if (ft) {
+        filt_set(v, ft, L[6] * pm, ft == F_BP ? L[9] : q_of_db(L[9]));
+        if (L[8] > 0.f && L[7] != L[6]) filt_glide(v, L[7] * pm, L[8]);
+    }
+    env_set(v, a, L[13] * gain, h, r);
+}
+/* the same sound can't restack more often than this, so a whirlwind through
+   a crowd is one big hit rather than ten at once */
+#define SFX_GAP ((long long)(0.045f * FS))
+static long long sSfxLast[SFX_COUNT];
+static float sSfxLevel, sSfxNow;
+static void sfx_play(int id, float gain) {
+    int i;
+    float pm, g;
+    if (id < 0 || id >= SFX_COUNT || sSfxLevel <= 0.f) return;
+    if (sNow - sSfxLast[id] < SFX_GAP) return;
+    sSfxLast[id] = sNow;
+    pm = 1.f + white() * kSfx[id].var;
+    g = gain * (1.f + white() * 0.1f);
+    for (i = 0; i < kSfx[id].count; i++)
+        sfx_layer(kSfxLayer[kSfx[id].first + i], sNow + (long long)(0.005f * FS), pm, g);
+}
+
 /* ---------------- transport ---------------- */
 static float level_at(const Track *tr, long long t) {
     if (t >= tr->t1) return tr->to;
@@ -494,23 +537,28 @@ static float reverb(int ch, float in) {
 }
 
 /* ---------------- commands from the game thread ---------------- */
-enum { C_MODE, C_FLOOR, C_RAGE, C_STING, C_VOL, C_RESET };
-typedef struct { int op; float f; } Cmd;
-#define NCMD 64
+enum { C_MODE, C_FLOOR, C_RAGE, C_STING, C_VOL, C_RESET, C_SFX, C_SFXVOL };
+typedef struct { int op; float f, g; } Cmd;
+#define NCMD 128
 static Cmd sCmd[NCMD];
 static volatile int sHead, sTail;
 /* the browser's level curve (vol squared, x0.9), with make-up gain for this
    synth's slightly quieter voices */
 #define LEVEL(v) ((v) * (v) * 0.9f * 1.6f)
 static float sVol = 0.6f, sLevel = LEVEL(0.6f), sLevelNow;
+/* the effects follow the browser's curve with no make-up: they are dry, and
+   their voices come out at the browser's level */
+#define SFX_LEVEL(v) ((v) * (v) * 0.9f)
+static float sSfxVol = 0.7f;
 
-static void push_cmd(int op, float f) {
+static void push_cmd2(int op, float f, float g) {
     int h = sHead, n = (h + 1) % NCMD;
     if (n == sTail) return;                       /* full: drop, the next frame resends */
-    sCmd[h].op = op; sCmd[h].f = f;
+    sCmd[h].op = op; sCmd[h].f = f; sCmd[h].g = g;
     __sync_synchronize();
     sHead = n;
 }
+static void push_cmd(int op, float f) { push_cmd2(op, f, 0.f); }
 static void drain_cmds(void) {
     while (sTail != sHead) {
         Cmd c;
@@ -540,6 +588,8 @@ static void drain_cmds(void) {
             case C_STING: sting_play((int)c.f); break;
             case C_VOL:   sLevel = LEVEL(c.f); break;
             case C_RESET: music_reset(); break;
+            case C_SFX:    sfx_play((int)c.f, c.g); break;
+            case C_SFXVOL: sSfxLevel = SFX_LEVEL(c.f); break;
             default: break;
         }
     }
@@ -557,6 +607,12 @@ void music_set_rage(float r) {
 void music_sting(int kind)      { push_cmd(C_STING, (float)kind); }
 void music_set_volume(float v)  { sVol = clampf(v, 0.f, 1.f); push_cmd(C_VOL, sVol); }
 float music_volume(void)        { return sVol; }
+void music_sfx(int id, float gain) {
+    if (sSfxVol <= 0.f) return;
+    push_cmd2(C_SFX, (float)id, clampf(gain, 0.f, 1.5f));
+}
+void music_set_sfx_volume(float v) { sSfxVol = clampf(v, 0.f, 1.f); push_cmd(C_SFXVOL, sSfxVol); }
+float music_sfx_volume(void)    { return sSfxVol; }
 
 void music_reset(void) {
     int i;
@@ -570,7 +626,11 @@ void music_reset(void) {
     sT[T_BOSS].full = 1.f;
     sWant = MUS_OFF; sFloorIx = 0; sRage = 0.f;
     sTrackGain[T_EXPLORE] = sTrackGain[T_BOSS] = 0.f; sTrackGain[T_MASTER] = 1.f;
+    sTrackGain[T_SFX] = 0.f;
     sNow = 0;
+    for (i = 0; i < SFX_COUNT; i++) sSfxLast[i] = -(1LL << 40);
+    sSfxLevel = SFX_LEVEL(sSfxVol);
+    sSfxNow = sSfxLevel;
     sHead = sTail = 0;
     sSentMode = sSentFloor = sSentRage = -1;
     if (!sSineReady) {
@@ -690,6 +750,7 @@ static void render_block(int n) {
         float ev, ein, l, r, x, a;
         int d = (int)(sEchoTime * FS), rp;
         sTrackGain[T_EXPLORE] = g0; sTrackGain[T_BOSS] = g1; sTrackGain[T_MASTER] = 1.f;
+        sTrackGain[T_SFX] = 0.f;
 
         /* echo: dotted-eighth delay with a darkening feedback loop */
         if (d < 1) d = 1;
@@ -707,6 +768,10 @@ static void render_block(int n) {
         /* master: volume, a gentle compressor, then a soft ceiling */
         sLevelNow += (sLevel - sLevelNow) * 0.002f;
         l *= sLevelNow; r *= sLevelNow;
+        /* the sound effects join after the music's level, dry, on their own */
+        sSfxNow += (sSfxLevel - sSfxNow) * 0.002f;
+        l += sBus[T_SFX][i] * sSfxNow;
+        r += sBus[T_SFX][i] * sSfxNow;
         x = fabsf(l) > fabsf(r) ? fabsf(l) : fabsf(r);
         a = x > sCompEnv ? 0.02f : 0.0001f;
         sCompEnv += (x - sCompEnv) * a;

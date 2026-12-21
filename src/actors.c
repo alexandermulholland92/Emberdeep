@@ -3,6 +3,7 @@
    No platform calls - compiles on desktop for the tests.
    ========================================================== */
 #include "game.h"
+#include "sfx_bank.h"
 
 Game G;
 
@@ -54,7 +55,7 @@ const char *ac_floor_name(int depth) {
 /* ---------------- deferred effects ---------------- */
 /* meteors, whirlwind ticks and the boss's staggered volleys all need "do this
    in N seconds"; a tiny fixed table keeps that out of the frame loop.        */
-enum { TM_NONE = 0, TM_METEOR, TM_WHIRL, TM_BOSS_METEOR, TM_MELEE_HIT };
+enum { TM_NONE = 0, TM_METEOR, TM_WHIRL, TM_BOSS_METEOR, TM_MELEE_HIT, TM_SOUND };
 typedef struct { int type; float t; float x, z, a; int who; } ATimer;
 #define MAX_ATIMER 24
 static ATimer sTimers[MAX_ATIMER];
@@ -82,6 +83,49 @@ static void toast(const char *s) { G.toastText = s; G.toastT = 1.6f; }
 static void banner(const char *s) { G.bannerText = s; G.bannerT = 2.4f; }
 static void shake(float a) { G.shake += a; if (G.shake > 1.2f) G.shake = 1.2f; }
 static void hitstop(float t) { if (t > G.hitStop) G.hitStop = t; }
+
+/* ---------------- sounds ---------------- */
+/* actors.c makes no platform calls, so it only notes which sound each
+   moment wants; main.c drains these into the synth every frame */
+#define MAX_SND 48
+static struct { int id; float gain; } sSnd[MAX_SND];
+static int sSndHead, sSndTail;
+static void snd(int id, float gain) {
+    int n = (sSndHead + 1) % MAX_SND;
+    if (n == sSndTail) return;                   /* a frame this busy can lose one */
+    sSnd[sSndHead].id = id; sSnd[sSndHead].gain = gain;
+    sSndHead = n;
+}
+/* a sound out in the room fades with distance, as the browser's sfx() */
+static void snd_at(int id, V3 at, float gain) {
+    snd(id, gain * clampf(1.25f - v_dist(at, G.pl.pos) / 16.f, 0.3f, 1.f));
+}
+int ac_pop_sound(int *id, float *gain) {
+    if (sSndTail == sSndHead) return 0;
+    *id = sSnd[sSndTail].id; *gain = sSnd[sSndTail].gain;
+    sSndTail = (sSndTail + 1) % MAX_SND;
+    return 1;
+}
+static int hit_sound(int fx) {
+    switch (fx) {
+        case FX_BONE:  return SFX_HIT_BONE;
+        case FX_FROST: return SFX_HIT_GHOST;     /* the wraith */
+        case FX_FIRE:  return SFX_HIT_EMBER;
+        case FX_DUST:  return SFX_HIT_STONE;     /* the golem */
+        case FX_VENOM: return SFX_HIT_CHITIN;
+        default:       return SFX_HIT_FLESH;
+    }
+}
+static int attack_sound(int type) {
+    switch (type) {
+        case E_ARCHER: return SFX_E_BOW;
+        case E_WRAITH: return SFX_E_HEX;
+        case E_IMP:    return SFX_E_SPIT;
+        case E_SPIDER: case E_HOUND: return SFX_E_BITE;
+        case E_GOLEM:  return SFX_E_HEAVY;
+        default:       return SFX_E_SWING;
+    }
+}
 
 void ac_spawn_particles(V3 at, int count, int fx, float speed, float size, float life) {
     int i, n = 0;
@@ -131,8 +175,13 @@ static void st_burn(Enemy *e, float t, float dps) {
 
 static void ac_kill_enemy(Enemy *e);
 
-static void hurt_enemy(Enemy *e, float dmg, int crit) {
+/* quiet: a burn tick, which only shows its number */
+static void hurt_enemy_ex(Enemy *e, float dmg, int crit, int quiet) {
     if (!e->active || !e->alive || e->dying) return;
+    if (!quiet) {
+        snd_at(hit_sound(gEnemyDef[e->type].fx), e->pos, 1.f);
+        if (crit) snd_at(SFX_CRIT, e->pos, 1.f);
+    }
     e->hp -= dmg;
     e->flash = 0.09f;
     e->awake = 1;
@@ -141,16 +190,18 @@ static void hurt_enemy(Enemy *e, float dmg, int crit) {
     if (crit) shake(0.22f);
     if (e->hp <= 0.f) ac_kill_enemy(e);
 }
+static void hurt_enemy(Enemy *e, float dmg, int crit) { hurt_enemy_ex(e, dmg, crit, 0); }
 
 void ac_hurt_player(float amount, int isDot) {
     Player *p = &G.pl;
     float dmg;
     if (!p->alive) return;
-    if (p->invuln > 0.f) return;
+    if (p->invuln > 0.f) { if (!isDot) snd(SFX_DODGE, 1.f); return; }
     dmg = amount * (p->guard > 0.f ? (1.f - p->guardAmt) : 1.f);
     if (dmg < 1.f) dmg = 1.f;
     p->hp -= dmg;
     if (!isDot) {
+        snd(p->guard > 0.f ? SFX_GUARD : SFX_HURT, 1.f);
         ac_spawn_particles(p->pos, 8, FX_BLOOD, 2.2f, 0.07f, 0.5f);
         shake(0.3f);
     }
@@ -185,6 +236,7 @@ static void ac_kill_enemy(Enemy *e) {
     e->deathDur = e->isBoss ? 1.8f : 0.75f;
     e->deathT = e->deathDur;
     G.kills++;
+    snd_at(e->isBoss ? SFX_BOSS_FALL : SFX_KILL, e->pos, 1.f);
     ac_spawn_particles(e->pos, e->isBoss ? 48 : 22, gEnemyDef[e->type].fx,
                        e->isBoss ? 5.f : 3.4f, 0.09f, 0.9f);
     gain_xp(e->xp);
@@ -297,8 +349,10 @@ void ac_use_ability(int slot) {
 
     if (p->cls == CLS_VANGUARD) {
         if (slot == 0) {
+            snd(SFX_SWING, 1.f);
             if (cone_hit(p->pos, p->facing, 2.7f, 2.0f, p->atk, 0.f)) shake(0.16f);
         } else if (slot == 1) {                     /* shield bash */
+            snd(SFX_BASH, 1.f);
             p->dashT = 0.20f; p->dashDir.x = fx; p->dashDir.z = fz;
             p->dashDmg = 0.f;
             cone_hit(p->pos, p->facing, 2.6f, 1.5f, p->atk * 1.3f, 1.4f);
@@ -309,6 +363,7 @@ void ac_use_ability(int slot) {
             timer_add(TM_WHIRL, 0.19f, 0, 0, 0, 0);
             timer_add(TM_WHIRL, 0.38f, 0, 0, 0, 0);
         } else {                                    /* bulwark */
+            snd(SFX_BULWARK, 1.f);
             p->guard = 4.5f; p->guardAmt = 0.65f;
             p->hp += p->hpMax * 0.25f;
             if (p->hp > p->hpMax) p->hp = p->hpMax;
@@ -320,18 +375,23 @@ void ac_use_ability(int slot) {
         muzzle.y = 1.1f;
         muzzle.x += fx * 0.7f; muzzle.z += fz * 0.7f;
         if (slot == 0) {
+            snd(SFX_BOLT, 1.f);
             fire_projectile(muzzle, fx, fz, 17.f, p->atk * 0.95f, 1, FX_FIRE, 0.f, 0.f, 0.f);
         } else if (slot == 1) {                     /* fireball */
+            snd(SFX_FIREBALL, 1.f);
             fire_projectile(muzzle, fx, fz, 12.f, p->atk * 1.5f, 1, FX_FIRE,
                             4.f, 2.7f, p->atk * 0.9f);
             shake(0.12f);
         } else if (slot == 2) {                     /* frost nova */
+            snd(SFX_NOVA, 1.f);
             damage_area(p->pos, 4.4f, p->atk * 0.9f, 0.f, 3.5f, 0.f, 0.f);
             ac_spawn_particles(p->pos, 34, FX_FROST, 4.f, 0.09f, 0.8f);
             shake(0.35f);
         } else {                                    /* meteor */
-            timer_add(TM_METEOR, 0.95f, p->pos.x + fx * 5.2f, p->pos.z + fz * 5.2f,
-                      p->atk * 3.0f, 0);
+            V3 at = p->pos;
+            at.x += fx * 5.2f; at.z += fz * 5.2f;
+            snd_at(SFX_METEOR_FALL, at, 1.f);
+            timer_add(TM_METEOR, 0.95f, at.x, at.z, p->atk * 3.0f, 0);
             toast("METEOR FALLING");
         }
     } else {                                        /* ranger */
@@ -339,9 +399,11 @@ void ac_use_ability(int slot) {
         muzzle.y = 1.05f;
         muzzle.x += fx * 0.7f; muzzle.z += fz * 0.7f;
         if (slot == 0) {
+            snd(SFX_SHOT, 1.f);
             fire_projectile(muzzle, fx, fz, 19.f, p->atk, 1, FX_SPARK, 0.f, 0.f, 0.f);
         } else if (slot == 1) {                     /* volley */
             int k;
+            snd(SFX_VOLLEY, 1.f);
             for (k = -1; k <= 1; k++) {
                 float a = p->facing + k * 0.24f;
                 fire_projectile(muzzle, sinf(a), cosf(a), 18.f, p->atk * 0.9f,
@@ -349,13 +411,15 @@ void ac_use_ability(int slot) {
             }
             shake(0.1f);
         } else if (slot == 2) {                     /* shadow dash */
+            snd(SFX_DASH, 1.f);
             p->dashT = 0.26f; p->dashDir.x = fx; p->dashDir.z = fz;
             p->dashDmg = p->atk * 1.4f;
             if (p->invuln < 0.42f) p->invuln = 0.42f;
             ac_spawn_particles(p->pos, 18, FX_FROST, 2.4f, 0.08f, 0.5f);
         } else {                                    /* venom trap */
             damage_area(p->pos, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f);  /* no immediate hit */
-            timer_add(TM_METEOR, 0.6f, p->pos.x, p->pos.z, p->atk * 1.5f, 0);
+            snd(SFX_TRAP_SET, 1.f);
+            timer_add(TM_METEOR, 0.6f, p->pos.x, p->pos.z, p->atk * 1.5f, 1);   /* who 1: the trap */
             toast("TRAP ARMED");
         }
     }
@@ -471,12 +535,14 @@ static void update_timers(float dt) {
         switch (t->type) {
             case TM_WHIRL: {
                 V3 at = G.pl.pos;
+                if (G.pl.alive) snd(SFX_WHIRL, 1.f);
                 damage_area(at, 3.3f, G.pl.atk * 0.8f, 0.f, 0.f, 0.f, 0.f);
                 G.pl.atkAnim = 0.2f;
                 shake(0.2f);
             } break;
             case TM_METEOR: {
                 V3 at; at.x = t->x; at.y = 0.f; at.z = t->z;
+                snd_at(t->who == 1 ? SFX_TRAP_SPRING : SFX_BOOM, at, 1.f);
                 damage_area(at, 3.4f, t->a, 0.f, 0.f, 5.f, 7.f);
                 ac_spawn_particles(at, 40, FX_FIRE, 6.f, 0.12f, 1.f);
                 shake(0.9f); hitstop(0.07f);
@@ -484,6 +550,7 @@ static void update_timers(float dt) {
             case TM_BOSS_METEOR: {
                 V3 at; at.x = t->x; at.y = 0.f; at.z = t->z;
                 float d = v_dist(at, G.pl.pos);
+                snd_at(SFX_BOOM, at, 0.85f);
                 ac_spawn_particles(at, 30, FX_FIRE, 5.f, 0.11f, 0.8f);
                 if (d < 2.8f) ac_hurt_player(t->a, 0);
                 shake(0.5f);
@@ -491,8 +558,14 @@ static void update_timers(float dt) {
             case TM_MELEE_HIT: {
                 Enemy *e = &G.en[t->who];
                 if (e->active && e->alive && G.pl.alive &&
-                    v_dist(e->pos, G.pl.pos) <= e->range + 0.9f)
+                    v_dist(e->pos, G.pl.pos) <= e->range + 0.9f) {
                     ac_hurt_player(e->dmg, 0);
+                    if (e->type == E_GOLEM) snd_at(SFX_STOMP, e->pos, 0.6f);
+                }
+            } break;
+            case TM_SOUND: {                    /* a sound that lands later */
+                V3 at; at.x = t->x; at.y = 0.f; at.z = t->z;
+                snd_at(t->who, at, t->a);
             } break;
             default: break;
         }
@@ -601,6 +674,7 @@ static void update_boss(Enemy *e, float dt, float d) {
         if (e->atkCd <= 0.f && d <= e->range + 0.4f) {
             e->atkCd = e->cd;
             e->atkAnim = 0.32f;
+            snd_at(SFX_E_HEAVY, e->pos, 1.f);
             timer_add(TM_MELEE_HIT, 0.16f, 0, 0, 0, (int)(e - G.en));
         }
         e->bossTimer -= dt;
@@ -624,13 +698,16 @@ static void boss_exec(Enemy *e, int which) {
             float len = sqrtf(dx * dx + dz * dz);
             if (len > 0.001f) { e->chargeDir.x = dx / len; e->chargeDir.z = dz / len; }
             e->chargeT = 0.75f; e->chargeHit = 0;
+            snd_at(SFX_B_ROAR, here, 1.f);
             shake(0.35f);
         } else if (which == 1) {                       /* cleave */
+            snd_at(SFX_B_CLEAVE, here, 1.f);
             if (v_dist(here, p->pos) < 4.f) ac_hurt_player(e->dmg * 1.3f, 0);
             ac_spawn_particles(here, 18, FX_DUST, 3.f, 0.1f, 0.6f);
             shake(0.5f);
         } else {                                       /* summon */
             int i;
+            snd_at(SFX_B_HORN, here, 1.f);
             for (i = 0; i < 3; i++) {
                 float a = (float)i / 3.f * 6.28318531f;
                 float sx = here.x + cosf(a) * 2.6f, sz = here.z + sinf(a) * 2.6f;
@@ -641,11 +718,13 @@ static void boss_exec(Enemy *e, int which) {
         }
     } else if (tier == 1) {
         if (which == 0) {                              /* slam */
+            snd_at(SFX_SLAM, here, 1.f);
             if (v_dist(here, p->pos) < 5.5f) ac_hurt_player(e->dmg * 1.5f, 0);
             ac_spawn_particles(here, 36, FX_DUST, 5.f, 0.11f, 0.8f);
             shake(0.9f); hitstop(0.06f);
         } else if (which == 1) {                       /* bone shards */
             int s;
+            snd_at(SFX_SHARDS, here, 1.f);
             for (s = 0; s < 8; s++) {
                 float a = (float)s / 8.f * 6.28318531f;
                 V3 at = here; at.y = 1.2f;
@@ -654,12 +733,14 @@ static void boss_exec(Enemy *e, int which) {
             }
             shake(0.3f);
         } else {                                       /* stomp */
+            snd_at(SFX_STOMP, here, 1.f);
             if (v_dist(here, p->pos) < 6.f) ac_hurt_player(e->dmg * 0.7f, 0);
             ac_spawn_particles(here, 24, FX_DUST, 4.f, 0.1f, 0.7f);
             shake(0.5f);
         }
     } else {
         if (which == 0) {                              /* fire nova */
+            snd_at(SFX_B_NOVA, here, 1.f);
             if (v_dist(here, p->pos) < 6.5f) {
                 ac_hurt_player(e->dmg * 1.4f, 0);
                 G.pl.burnT = 4.f; G.pl.burnDps = 5.f;
@@ -668,15 +749,18 @@ static void boss_exec(Enemy *e, int which) {
             shake(0.8f); hitstop(0.05f);
         } else if (which == 1) {                       /* meteor rain */
             int m;
-            for (m = 0; m < 4; m++)
+            for (m = 0; m < 4; m++) {
+                timer_add(TM_SOUND, 0.55f * m, p->pos.x, p->pos.z, 0.7f, SFX_METEOR_FALL);
                 timer_add(TM_BOSS_METEOR, 0.55f * m + 0.75f,
                           p->pos.x, p->pos.z, e->dmg * 1.2f, 0);
+            }
             toast("THE CEILING CRACKS");
         } else {                                       /* charge */
             float dx = p->pos.x - here.x, dz = p->pos.z - here.z;
             float len = sqrtf(dx * dx + dz * dz);
             if (len > 0.001f) { e->chargeDir.x = dx / len; e->chargeDir.z = dz / len; }
             e->chargeT = 0.75f; e->chargeHit = 0;
+            snd_at(SFX_B_ROAR, here, 1.f);
             shake(0.35f);
         }
     }
@@ -710,7 +794,7 @@ static void update_enemies(float dt) {
             e->dotTick -= dt;
             if (e->dotTick <= 0.f) {
                 e->dotTick = 0.5f;
-                hurt_enemy(e, e->burnDps * 0.5f, 0);
+                hurt_enemy_ex(e, e->burnDps * 0.5f, 0, 1);
                 if (!e->alive) continue;
             }
         }
@@ -743,6 +827,7 @@ static void update_enemies(float dt) {
             if (e->atkCd <= 0.f && dist <= (d->ranged ? d->range : e->range + 0.25f)) {
                 e->atkCd = e->cd;
                 e->atkAnim = 0.3f;
+                snd_at(attack_sound(e->type), e->pos, 1.f);
                 if (d->ranged) {
                     V3 at = e->pos; at.y = e->baseY + 1.f;
                     fire_projectile(at, dx, dz, 12.f, e->dmg, 0, d->fx, 0.f, 0.f, 0.f);
@@ -780,6 +865,7 @@ static void update_projectiles(float dt) {
                 hurt_enemy(e, dmgOut, crit);
                 if (pr->burn > 0.f) st_burn(e, pr->burn, 5.f);
                 if (pr->splash > 0.f) {
+                    snd_at(SFX_EXPLODE, pr->pos, 1.f);
                     damage_area(pr->pos, pr->splash, pr->splashDmg, 0.f, 0.f, pr->burn, 5.f);
                     shake(0.25f);
                 }

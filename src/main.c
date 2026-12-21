@@ -4,6 +4,7 @@
 #include "game.h"
 #include "save.h"
 #include "music.h"
+#include "sfx_bank.h"
 #include <psp2/ctrl.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
@@ -65,12 +66,24 @@ static void menu_input(const Input *in, SceCtrlData *pad, SceCtrlData *prev) {
 /* ---------------- music ---------------- */
 /* the pause menu's music setting steps through these, then wraps */
 static const float kMusicSteps[4] = { 0.85f, 0.6f, 0.35f, 0.f };
-static void music_cycle(void) {
-    float v = music_volume();
+static int next_step(float v) {
     int i, best = 0;
     for (i = 1; i < 4; i++)
         if (fabsf(kMusicSteps[i] - v) < fabsf(kMusicSteps[best] - v)) best = i;
-    music_set_volume(kMusicSteps[(best + 1) % 4]);
+    return (best + 1) % 4;
+}
+static void music_cycle(void)   { music_set_volume(kMusicSteps[next_step(music_volume())]); }
+/* the effects step the same way, and play a swing so the new level is heard */
+static void effects_cycle(void) {
+    music_set_sfx_volume(kMusicSteps[next_step(music_sfx_volume())]);
+    music_sfx(SFX_SWING, 1.f);
+}
+
+/* every sound the fight asked for this frame goes to the synth */
+static void sounds_follow(void) {
+    int id;
+    float gain;
+    while (ac_pop_sound(&id, &gain)) music_sfx(id, gain);
 }
 
 /* Follow the game: the floor's exploring track, the boss track while a boss
@@ -134,6 +147,10 @@ static void pause_input(const Input *in, SceCtrlData *pad, SceCtrlData *prev) {
             break;
         case PAUSE_MUSIC:
             music_cycle();
+            G.pauseNote = 0;
+            break;
+        case PAUSE_EFFECTS:
+            effects_cycle();
             G.pauseNote = 0;
             break;
         case PAUSE_QUIT:
@@ -201,6 +218,7 @@ int main(void) {
         }
 
         music_follow(dt);
+        sounds_follow();
         rd_frame(dt);
         prev = pad;
     }
