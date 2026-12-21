@@ -7,6 +7,20 @@ on:
   workflow_dispatch:
 
 jobs:
+  # the Vita's sound effects are generated from the browser build's table;
+  # this fails if src/sfx_bank.h has fallen behind it. It needs node, which
+  # the VitaSDK image doesn't have, so it runs on the plain runner.
+  sounds:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the Vita's sound effects match the browser's
+        shell: bash
+        run: |
+          set -eu
+          mk=$(find . -maxdepth 3 -name Makefile -not -path "*/vitaGL/*" | head -n 1)
+          make -C "$(dirname "$mk")" sfxcheck
+
   vpk:
     runs-on: ubuntu-latest
     container:
@@ -83,7 +97,6 @@ jobs:
         run: |
           make check
           make test
-          make sfxcheck
 
       - name: Build the VPK
         working-directory: ${{ steps.loc.outputs.dir }}
