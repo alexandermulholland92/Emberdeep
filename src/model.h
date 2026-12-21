@@ -35,7 +35,11 @@ enum {
    its knee, and tilts with the shin. The generator marks that box as a
    joint so the walk can keep a planted foot flat on the floor. */
 #define JOINT_LEG_FOOT(i) (JOINT_LEG_BASE + (i) * 3 + 2)
-#define JOINT_COUNT       (JOINT_LEG_BASE + MODEL_MAX_LEGS * 3)
+/* The group a bow hangs in when it is carried in the weapon hand (the
+   browser names it 'bow'). It is never posed; it only tells the animation
+   to draw the bow rather than swing it. */
+#define JOINT_BOW         (JOINT_LEG_BASE + MODEL_MAX_LEGS * 3)
+#define JOINT_COUNT       (JOINT_BOW + 1)
 
 /* ---- body plans, matching the rig's `kind` ---- */
 enum { MKIND_BIPED, MKIND_ARACHNID, MKIND_QUAD, MKIND_FLOAT };

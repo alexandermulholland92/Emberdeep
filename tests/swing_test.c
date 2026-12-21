@@ -13,6 +13,11 @@
  *   - the edge (or axe head) leads the chop
  *   - a boss's wind-up hauls it back too
  *
+ * A bow in the weapon hand is drawn rather than swung, so it gets its own
+ * checks: carried upright with the string toward the archer, raised
+ * straight out in front for a shot while the other hand draws, and
+ * lowered again afterwards.
+ *
  * Needs nothing but a C compiler; part of `make test`. */
 #include <math.h>
 #include <stdio.h>
@@ -106,13 +111,47 @@ static void swing_test(const ModelDef *m, int node) {
           "a boss's wind-up does not haul the weapon back");
 }
 
+/* The bow's length runs up the group's +y, and its +x points from the
+   string to the grip, which should be toward whatever it is aimed at. */
+static void bow_test(const ModelDef *m, int node) {
+    ActorAnim a;
+    float shaft[3], back[3], tip[3];
+
+    anim_init(&a, m);
+    check(a.bow, m->name, "the bow is not recognised as a bow");
+    run(&a, 480, 0);
+    weapon_at(m, &a, node, shaft, back, tip);
+    check(shaft[1] > 0.8f, m->name, "the bow is not carried upright");
+    check(back[2] > 0.5f, m->name,
+          "the bow is not carried with its string toward the archer");
+
+    /* 0.3 s shot at 240 Hz: 72 steps, at full draw from step 25 */
+    anim_swing(&a, 1.4f, 0.3f);
+    run(&a, 36, 0);
+    weapon_at(m, &a, node, shaft, back, tip);
+    check(a.pose.rot[JOINT_ARMR_S][0] < -1.3f, m->name,
+          "a shot does not raise the bow arm straight out in front");
+    check(shaft[1] > 0.9f, m->name, "the bow is not upright at full draw");
+    check(back[2] > 0.9f, m->name, "the bow is not aimed ahead at full draw");
+    check(a.pose.rot[JOINT_ARML_S][0] < -1.2f
+          && a.pose.rot[JOINT_ARML_E][0] < -2.f, m->name,
+          "the other hand does not draw the string back");
+
+    /* the shot ends and the bow comes back down */
+    run(&a, 36 + 480, 0);
+    weapon_at(m, &a, node, shaft, back, tip);
+    check(a.pose.rot[JOINT_ARMR_S][0] > -0.6f && shaft[1] > 0.8f, m->name,
+          "the bow is not lowered again after a shot");
+}
+
 int main(void) {
     int id, tested = 0;
     for (id = 0; id < MODEL_COUNT; id++) {
         const ModelDef *m = model_get(id);
         int node = m ? weapon_of(m) : -1;
         if (node < 0) continue;
-        swing_test(m, node);
+        if (m->nodes[node].joint == JOINT_BOW) bow_test(m, node);
+        else swing_test(m, node);
         tested++;
     }
     if (fail) printf("swing: FAILED\n");

@@ -27,7 +27,8 @@ FIXED_JOINTS = {'body': 'JOINT_BODY', 'chest': 'JOINT_CHEST',
                 'wing1': 'JOINT_WING1',
                 'armR_s': 'JOINT_ARMR_S', 'armR_e': 'JOINT_ARMR_E',
                 'armR_h': 'JOINT_ARMR_H', 'armL_s': 'JOINT_ARML_S',
-                'armL_e': 'JOINT_ARML_E', 'armL_h': 'JOINT_ARML_H'}
+                'armL_e': 'JOINT_ARML_E', 'armL_h': 'JOINT_ARML_H',
+                'bow': 'JOINT_BOW'}
 LEG_RE = re.compile(r'^leg(\d+)_([hk])$')
 
 
