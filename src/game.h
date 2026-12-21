@@ -36,7 +36,7 @@ enum { CLS_VANGUARD, CLS_PYRO, CLS_RANGER, CLS_COUNT };
 enum { ST_CLASS, ST_PLAY, ST_PAUSE, ST_DEAD, ST_WIN };
 
 /* pause menu entries, in the order they are listed */
-enum { PAUSE_RESUME, PAUSE_SAVE, PAUSE_MUSIC, PAUSE_QUIT, PAUSE_COUNT };
+enum { PAUSE_RESUME, PAUSE_SAVE, PAUSE_MUSIC, PAUSE_EFFECTS, PAUSE_QUIT, PAUSE_COUNT };
 
 /* particle / projectile flavours (drive colour only) */
 enum { FX_SPARK, FX_FIRE, FX_BLOOD, FX_BONE, FX_DUST, FX_HEAL, FX_GOLD, FX_FROST, FX_VENOM };
@@ -187,6 +187,10 @@ void *ac_timer_state(int *bytes);
 void  ac_hurt_player(float amount, int isDot);
 void  ac_spawn_particles(V3 at, int count, int fx, float speed, float size, float life);
 int   ac_ability_ready(int slot);
+/* the sounds the simulation asked for since the last call, oldest first:
+   an SFX_ id from sfx_bank.h and a gain (quieter the further off it is).
+   Returns 0 when there are none left. main.c hands them to music_sfx(). */
+int   ac_pop_sound(int *id, float *gain);
 
 /* ---- render (render.c) ---- */
 int   rd_init(void);

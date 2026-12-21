@@ -83,7 +83,7 @@ and rebuild.
 | **△** | Ability 2 — unlocked at level 3 |
 | **○** | Ability 3 — unlocked at level 5 |
 | Up / Down | Choose class on the title screen |
-| **START** | Pause menu: resume, save, music volume (high / mid / low / off), quit |
+| **START** | Pause menu: resume, save, music volume and effects volume (high / mid / low / off each), quit |
 
 Abilities spend the class resource (Vigor / Mana / Focus), which refills on its
 own, so you can't simply hold every button.
@@ -113,7 +113,10 @@ src/texture.c    procedural textures: the shared body/prop surfaces at load, and
                  floor's own stone (floor, wall, lower wall, lava glow) on a
                  worker thread
 src/music.c      the soundtrack: a small software synth playing an exploring
-                 track per floor and a boss-fight track, on its own audio thread
+                 track per floor and a boss-fight track, on its own audio thread,
+                 and the sound effect for every attack and hit
+src/sfx_bank.h   those sound effects, generated from the browser build's
+                 SFX_BANK (make sfxbank)
 src/font.c       5x7 bitmap font for the HUD
 src/main.c       entry point, controller input, frame loop, RNG
 tests/host_test.c  desktop harness that plays the game with a pathfinding bot
@@ -153,7 +156,17 @@ make test
 That plays all three classes through all three floors and reports level, kills
 and final state. It also renders the soundtrack for every floor (exploring, a
 boss fight, the kill, exploring again) and checks its levels, silence at the
-start and that nothing clips.
+start and that nothing clips, then plays each of the 40 sound effects alone and
+checks it is heard, doesn't clip and dies away. The bot's runs also check that
+its attacks, its hits and the enemies' attacks all asked for their sounds.
+
+```bash
+make sfxcheck
+```
+
+Proves `src/sfx_bank.h` still matches the `SFX_BANK` table in the browser
+build, so both play the same sounds. After changing a sound in
+`emberdeep.html`, run `make sfxbank` to regenerate it.
 
 ```bash
 make texcheck

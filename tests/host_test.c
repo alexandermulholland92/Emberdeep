@@ -8,6 +8,7 @@
    build:  cc -std=c99 -Isrc tests/host_test.c src/dungeon.c src/actors.c -lm -o /tmp/ht
    ========================================================== */
 #include "game.h"
+#include "sfx_bank.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,6 +63,17 @@ static int bfs_step(float fx, float fz, float tx, float tz, float *ox, float *oz
     }
     *ox = dg_world_of(cx); *oz = dg_world_of(cy);
     return 1;
+}
+
+/* every sound the simulation asks for, as main.c would hand it to the synth */
+static int sHeard[SFX_COUNT], sBadSound;
+static void drain_sounds(void) {
+    int id;
+    float g;
+    while (ac_pop_sound(&id, &g)) {
+        if (id < 0 || id >= SFX_COUNT || !(g > 0.f && g <= 1.f)) { sBadSound++; continue; }
+        sHeard[id]++;
+    }
 }
 
 int main(int argc, char **argv) {
@@ -129,14 +141,29 @@ int main(int argc, char **argv) {
         if (len > 0.001f) { in.mx = dx / len; in.mz = dz / len; }
 
         /* step a few frames, then mash every ability */
-        for (i = 0; i < 8; i++) { ac_update_player(DT, &in); ac_update(DT); frames++; }
+        for (i = 0; i < 8; i++) { ac_update_player(DT, &in); ac_update(DT); drain_sounds(); frames++; }
         for (i = 0; i < 4; i++) ac_use_ability(i);
-        for (i = 0; i < 5; i++) { ac_update_player(DT, &in); ac_update(DT); frames++; }
+        for (i = 0; i < 5; i++) { ac_update_player(DT, &in); ac_update(DT); drain_sounds(); frames++; }
     }
 
     printf("class %-10s | frames %6d | %s\n", gClassDef[cls].name, frames, progress);
     printf("  level %d | kills %d | depth %d | state %s\n",
            G.pl.level, G.kills, G.depth,
            G.state == ST_WIN ? "WIN" : (G.state == ST_DEAD ? "DEAD" : "running"));
+    {
+        /* the class's own attacks, something landing on an enemy, and
+           something coming back at the player, all made a sound */
+        static const int kBasic[CLS_COUNT] = { SFX_SWING, SFX_BOLT, SFX_SHOT };
+        int k, kinds = 0, hits = 0, enemy = 0;
+        for (k = 0; k < SFX_COUNT; k++) if (sHeard[k]) kinds++;
+        for (k = SFX_HIT_FLESH; k <= SFX_HIT_CHITIN; k++) hits += sHeard[k];
+        for (k = SFX_E_SWING; k <= SFX_E_SPIT; k++) enemy += sHeard[k];
+        printf("  sounds: %d kinds | attacks %d | hits %d | enemy attacks %d\n",
+               kinds, sHeard[kBasic[cls]], hits, enemy);
+        if (!sHeard[kBasic[cls]] || !hits || !enemy || sBadSound) {
+            printf("  sounds missing or malformed (%d bad)\n", sBadSound);
+            return 1;
+        }
+    }
     return 0;
 }

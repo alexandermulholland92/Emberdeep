@@ -13,6 +13,7 @@
 #include <math.h>
 #include <time.h>
 #include "music.h"
+#include "sfx_bank.h"
 
 #define SECS 56
 static short sBuf[MUSIC_RATE * SECS * 2];
@@ -77,5 +78,39 @@ int main(int argc, char **argv) {
         }
     }
     printf(fail ? "music: FAILED\n" : "music: passed\n");
+
+    /* every sound effect on its own: it is heard, it doesn't clip, and it
+       has died away within three seconds (boss_fall, the longest, ~2 s) */
+    {
+        int id, bad = 0, i;
+        const int per = MUSIC_RATE * 3;
+        music_reset();
+        music_set_sfx_volume(1.f);
+        for (id = 0; id < SFX_COUNT; id++) {
+            double pk = 0, tail;
+            int pinned = 0;
+            music_sfx(id, 1.f);
+            for (i = 0; i < per; i += 1000) music_render(&sBuf[(size_t)i * 2], 1000);
+            for (i = 0; i < per * 2; i++) {
+                double x = fabs(sBuf[i] / 32768.0);
+                if (x > pk) pk = x;
+                if (sBuf[i] >= 32767 || sBuf[i] <= -32767) pinned++;
+            }
+            tail = rms(sBuf, per - MUSIC_RATE / 4, per);
+            if (argc > 1) {
+                char path[512];
+                snprintf(path, sizeof path, "%s/sfx_%02d.wav", argv[1], id);
+                write_wav(path, sBuf, per);
+            }
+            if (argc > 2) printf("  sfx %2d peak %.3f\n", id, pk);
+            if (!(pk > 0.02) || pinned || tail > 0.002) {
+                printf("  sound %d: peak %.3f, %d pinned, tail rms %.4f\n", id, pk, pinned, tail);
+                bad++;
+            }
+        }
+        printf(bad ? "sound effects: %d of %d FAILED\n" : "sound effects: all %d of %d heard, clean\n",
+               bad ? bad : SFX_COUNT, SFX_COUNT);
+        fail |= bad != 0;
+    }
     return fail;
 }

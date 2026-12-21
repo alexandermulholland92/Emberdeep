@@ -64,9 +64,9 @@ test:
 	cc -std=c99 -Wall -Isrc tests/host_test.c src/dungeon.c src/actors.c -lm \
 		-o /tmp/emberdeep_test
 	@echo "--- full run, survival disabled (checks all three floors) ---"
-	@for c in 0 1 2; do /tmp/emberdeep_test $$c 1 303; done
+	@for c in 0 1 2; do /tmp/emberdeep_test $$c 1 303 || exit 1; done
 	@echo "--- unassisted ---"
-	@for c in 0 1 2; do /tmp/emberdeep_test $$c 0 404; done
+	@for c in 0 1 2; do /tmp/emberdeep_test $$c 0 404 || exit 1; done
 	@echo "--- world-mesh cache key (regression: stale walls on a restart) ---"
 	@cc -std=c99 -Wall -Wextra -Isrc tests/regen_test.c src/dungeon.c -lm \
 		-o /tmp/emberdeep_regen
@@ -85,7 +85,7 @@ test:
 		src/anim.c src/model.c src/model_data.c src/geom.c -lm \
 		-o /tmp/emberdeep_swing
 	@/tmp/emberdeep_swing
-	@echo "--- soundtrack (renders every floor's tracks and checks the levels) ---"
+	@echo "--- soundtrack and sound effects (renders every track and sound, checks the levels) ---"
 	@cc -std=c99 -Wall -Wextra -O2 -DMUSIC_HOST_HARNESS -Isrc tests/music_test.c \
 		src/music.c -lm -o /tmp/emberdeep_music
 	@/tmp/emberdeep_music
@@ -126,6 +126,22 @@ texcheck:
 	if [ $$fail = 0 ]; then echo "all 28 surfaces byte-identical to the browser build"; \
 	else echo "surface mismatch"; exit 1; fi
 
+# the Vita's sound effects are generated from the browser build's SFX_BANK.
+#   make sfxbank    rewrite src/sfx_bank.h after changing a sound in emberdeep.html
+#   make sfxcheck   fail if the checked-in src/sfx_bank.h has drifted from it
+sfxbank:
+	@command -v node >/dev/null || { echo "sfxbank needs node"; exit 1; }
+	@node tests/sfx_ref.js "$(HTML)" > src/sfx_bank.h.tmp && mv src/sfx_bank.h.tmp src/sfx_bank.h
+	@echo "src/sfx_bank.h rewritten from $(HTML)"
+sfxcheck:
+	@command -v node >/dev/null || { echo "sfxcheck needs node"; exit 1; }
+	@test -f "$(HTML)" || { echo "sfxcheck needs the browser build: make sfxcheck HTML=path/to/emberdeep.html"; exit 1; }
+	@node tests/sfx_ref.js "$(HTML)" > /tmp/emberdeep_sfx_bank.h
+	@if cmp -s /tmp/emberdeep_sfx_bank.h src/sfx_bank.h; then \
+		echo "all sound effects match the browser build"; \
+	else diff -u src/sfx_bank.h /tmp/emberdeep_sfx_bank.h | head -40; \
+		echo "src/sfx_bank.h is out of date: run make sfxbank"; exit 1; fi
+
 # prove the tessellators still match Three.js r128 triangle for triangle.
 # needs node, the three package, and a copy of emberdeep.html:
 #   make geomcheck HTML=path/to/emberdeep.html
@@ -165,4 +181,4 @@ clean:
 	rm -f $(TARGET).vpk $(TARGET).velf $(TARGET).elf $(TARGET).elf.unstripped.elf \
 	      eboot.bin param.sfo $(OBJS)
 
-.PHONY: all clean test check stubcheck texcheck geomcheck modelcheck animcheck
+.PHONY: all clean test check stubcheck texcheck sfxbank sfxcheck geomcheck modelcheck animcheck

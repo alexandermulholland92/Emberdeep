@@ -83,6 +83,7 @@ jobs:
         run: |
           make check
           make test
+          make sfxcheck
 
       - name: Build the VPK
         working-directory: ${{ steps.loc.outputs.dir }}
