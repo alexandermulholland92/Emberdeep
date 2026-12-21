@@ -36,5 +36,35 @@ int main(int argc, char **argv) {
         printf("%-11s %dx%d  %s\n", kName[i], S, S, path);
         free(px);
     }
+    /* the per-floor stone sets: colour and glow for floor, wall, lower wall */
+    {
+        static const char *kSet[N_FLOORSETS] = { "undercroft", "ossuary", "emberdeep" };
+        static const char *kMap[FSET_MAPS] = { "floor", "wall", "wallLow" };
+        int d, m;
+        for (d = 0; d < N_FLOORSETS; d++) {
+            unsigned char *col[FSET_MAPS], *glow[FSET_MAPS];
+            for (m = 0; m < FSET_MAPS; m++) {
+                int S = m == FSET_FLOOR ? TEX_FLOOR : TEX_WORLD;
+                col[m] = (unsigned char *)calloc((size_t)S * S, 4);
+                glow[m] = (unsigned char *)calloc((size_t)S * S, 4);
+                if (!col[m] || !glow[m]) { fprintf(stderr, "out of memory\n"); return 1; }
+            }
+            if (tex_floorset_gen(d, col, glow) < 0) { fprintf(stderr, "floor set %d failed\n", d); return 1; }
+            for (m = 0; m < FSET_MAPS; m++) {
+                int S = m == FSET_FLOOR ? TEX_FLOOR : TEX_WORLD, g;
+                size_t bytes = (size_t)S * S * 4;
+                for (g = 0; g < 2; g++) {
+                    FILE *f;
+                    snprintf(path, sizeof path, "%s/%s_%s%s.raw", dir, kSet[d], kMap[m], g ? "_glow" : "");
+                    f = fopen(path, "wb");
+                    if (!f) { fprintf(stderr, "cannot write %s\n", path); return 1; }
+                    if (fwrite(g ? glow[m] : col[m], 1, bytes, f) != bytes) rc = 1;
+                    fclose(f);
+                }
+                printf("%s_%s %dx%d  colour + glow\n", kSet[d], kMap[m], S, S);
+                free(col[m]); free(glow[m]);
+            }
+        }
+    }
     return rc;
 }

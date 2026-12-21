@@ -9,7 +9,8 @@ TITLE    := Dungeons of the Emberdeep
 VERSION  := 01.00
 
 OBJS := src/main.o src/actors.o src/dungeon.o src/render.o src/texture.o \
-        src/geom.o src/model.o src/model_data.o src/anim.o src/minimap.o src/save.o src/font.o
+        src/geom.o src/model.o src/model_data.o src/anim.o src/minimap.o src/save.o src/font.o \
+        src/music.o
 
 PREFIX := arm-vita-eabi
 CC     := $(PREFIX)-gcc
@@ -22,7 +23,7 @@ CFLAGS := -Wl,-q -Wall -O3 -std=c99 -mtune=cortex-a9 -mfpu=neon -ffast-math -Isr
 LIBS := -lvitaGL -lvitashark -lSceShaccCgExt -lmathneon \
         -ltaihen_stub -lSceShaccCg_stub \
         -lSceKernelDmacMgr_stub -lSceGxm_stub -lSceDisplay_stub \
-        -lSceSysmodule_stub -lSceCtrl_stub -lSceAppMgr_stub \
+        -lSceSysmodule_stub -lSceCtrl_stub -lSceAppMgr_stub -lSceAudio_stub \
         -lSceCommonDialog_stub -lm
 # vitaGL is C++, so the C driver needs the C++ runtime explicitly or the link
 # fails with undefined __cxa_* / operator new references
@@ -84,12 +85,16 @@ test:
 		src/anim.c src/model.c src/model_data.c src/geom.c -lm \
 		-o /tmp/emberdeep_swing
 	@/tmp/emberdeep_swing
+	@echo "--- soundtrack (renders every floor's tracks and checks the levels) ---"
+	@cc -std=c99 -Wall -Wextra -O2 -DMUSIC_HOST_HARNESS -Isrc tests/music_test.c \
+		src/music.c -lm -o /tmp/emberdeep_music
+	@/tmp/emberdeep_music
 
 # type-check the Vita-only files without the SDK, using stub headers
 check:
 	cc -fsyntax-only -std=c99 -Wall -Wextra -Wno-unused-parameter \
 		-Isrc -Itests/stubs src/render.c src/main.c src/texture.c src/geom.c \
-		src/model.c src/model_data.c src/anim.c src/minimap.c src/save.c
+		src/model.c src/model_data.c src/anim.c src/minimap.c src/save.c src/music.c
 	@echo "vita-only sources type-check clean"
 
 # the stubs make check compiles against must match the SDK's own headers.
@@ -113,7 +118,12 @@ texcheck:
 		if cmp -s /tmp/emberdeep_tex/ref/$$f.raw /tmp/emberdeep_tex/got/$$f.raw; then \
 			printf "  %-11s exact match\n" "$$f"; \
 		else printf "  %-11s DIFFERS\n" "$$f"; fail=1; fi; done; \
-	if [ $$fail = 0 ]; then echo "all 10 surfaces byte-identical to the browser build"; \
+	for s in undercroft ossuary emberdeep; do for m in floor wall wallLow; do for g in "" _glow; do \
+		f=$${s}_$${m}$$g; \
+		if cmp -s /tmp/emberdeep_tex/ref/$$f.raw /tmp/emberdeep_tex/got/$$f.raw; then \
+			printf "  %-24s exact match\n" "$$f"; \
+		else printf "  %-24s DIFFERS\n" "$$f"; fail=1; fi; done; done; done; \
+	if [ $$fail = 0 ]; then echo "all 28 surfaces byte-identical to the browser build"; \
 	else echo "surface mismatch"; exit 1; fi
 
 # prove the tessellators still match Three.js r128 triangle for triangle.

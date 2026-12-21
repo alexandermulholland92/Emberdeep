@@ -64,3 +64,55 @@ for (const name of ORDER) {
   fs.writeFileSync(file, Buffer.from(cd.buffer));
   console.log(`${name.padEnd(11)} ${size}x${size}  ${file}`);
 }
+
+/* ---- the per-floor stone sets (PART 0b), colour and glow maps ----
+   The same sample-then-variant order bakeSurface() uses; the glow map is
+   written whole (black where nothing glows) even when the browser would
+   skip it for having no glow at all. */
+const blockSetsA = slice('var TEX_FLOOR', 'function bakeSurface(');
+const blockSetsB = slice('function grit(', 'var THEME_SURF');
+const sets = new Function(blockNoise + blockSetsA + blockSetsB +
+  'return { FLOOR_SETS: FLOOR_SETS, FLOOR_SEEDS: FLOOR_SEEDS, glowRGB: glowRGB, cl01: cl01 };')();
+
+function newMaps(n) {
+  const m = { col: new Uint8ClampedArray(n * 4), glo: new Uint8ClampedArray(n * 4) };
+  for (let i = 3; i < n * 4; i += 4) m.glo[i] = 255;
+  return m;
+}
+const gc = [0, 0, 0];
+function put(w, o, j) {
+  o.col[j] = w.r; o.col[j + 1] = w.g; o.col[j + 2] = w.b; o.col[j + 3] = 255;
+  if (w.e > 0.004) {
+    sets.glowRGB(sets.cl01(w.e), gc);
+    o.glo[j] = gc[0]; o.glo[j + 1] = gc[1]; o.glo[j + 2] = gc[2];
+  }
+}
+for (const key of ['undercroft', 'ossuary', 'emberdeep']) {
+  const set = sets.FLOOR_SETS[key](sets.FLOOR_SEEDS[key]);
+  const s = { h: 0, r: 0, g: 0, b: 0, ro: 1, e: 0 };
+  const fl = newMaps(512 * 512);
+  for (let y = 0; y < 512; y++)
+    for (let x = 0; x < 512; x++) {
+      s.e = 0; s.ro = 1;
+      set.floor(x / 512, y / 512, s);
+      put(s, fl, (y * 512 + x) * 4);
+    }
+  /* the wall and its lower variant share one sample pass, and the samplers
+     keep state between texels, so they are baked together */
+  const wall = newMaps(256 * 256), low = newMaps(256 * 256);
+  for (let y = 0; y < 256; y++)
+    for (let x = 0; x < 256; x++) {
+      const j = (y * 256 + x) * 4;
+      s.e = 0; s.ro = 1;
+      set.wall(x / 256, y / 256, s);
+      const t = { h: s.h, r: s.r, g: s.g, b: s.b, ro: s.ro, e: s.e };
+      set.low(x / 256, y / 256, t);
+      put(s, wall, j);
+      put(t, low, j);
+    }
+  for (const [name, m] of [['floor', fl], ['wall', wall], ['wallLow', low]]) {
+    fs.writeFileSync(path.join(outDir, key + '_' + name + '.raw'), Buffer.from(m.col.buffer));
+    fs.writeFileSync(path.join(outDir, key + '_' + name + '_glow.raw'), Buffer.from(m.glo.buffer));
+    console.log((key + '_' + name).padEnd(20) + ' colour + glow');
+  }
+}
