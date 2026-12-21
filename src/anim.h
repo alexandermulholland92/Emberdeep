@@ -36,6 +36,7 @@ typedef struct {
     float swingFrom[3]; /* weapon arm at the start of the swing: shoulder,
                            elbow, and where the weapon pointed        */
     int   armed;        /* the right hand holds a weapon            */
+    int   bow;          /* and that weapon is a bow, drawn not swung */
     float mount;        /* the angle it is mounted at in the hand   */
     float chestX;       /* the chest's rest pitch, and how far it   */
     float lean;         /* leans back during a boss's wind-up       */

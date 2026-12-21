@@ -2928,19 +2928,36 @@ function makeSword(len, bladeHex, gripHex) {
   pom.position.y = -0.12; g.add(pom);
   return g;
 }
+// a caster's staff: taller than its bearer's shoulder, with a caged ember
+// at the head that stays bright whatever the light, so it reads from the
+// game's high camera as a staff and not a stick
 function makeStaff(len, woodHex, gemHex) {
   var g = new THREE.Group();
   var wm = surfMat('wood', woodHex, 0.9, 0);
-  var shaft = S(new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, len, 6), wm));
-  shaft.position.y = len / 2 - 0.1; g.add(shaft);
+  var bm = surfMat('metal', 0xc8963c, 0.4, 0.7);
+  var shaft = S(new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.05, len, 7), wm));
+  shaft.position.y = len / 2 - 0.22; g.add(shaft);
+  var foot = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.1, 7), bm);
+  foot.position.y = -0.27; foot.rotation.x = Math.PI; g.add(foot);
   for (var i = 0; i < 3; i++) {
-    var wrap = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.009, 4, 10), surfMat('leather', 0x4a3524, 0.9, 0));
-    wrap.position.y = len * (0.2 + i * 0.1); wrap.rotation.x = Math.PI / 2; g.add(wrap);
+    var wrap = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.012, 4, 10), surfMat('leather', 0x4a3524, 0.9, 0));
+    wrap.position.y = 0.06 + i * 0.09; wrap.rotation.x = Math.PI / 2; g.add(wrap);
   }
-  var claw = new THREE.Mesh(new THREE.TorusGeometry(0.12, 0.026, 5, 12), wm);
-  claw.position.y = len - 0.04; claw.rotation.x = Math.PI / 2; g.add(claw);
-  var gem = new THREE.Mesh(new THREE.IcosahedronGeometry(0.095, 0), new THREE.MeshBasicMaterial({ color: gemHex }));
-  gem.position.y = len - 0.04; g.add(gem);
+  var top = len - 0.22;
+  var collar = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.05, 0.08, 7), bm);
+  collar.position.y = top; g.add(collar);
+  // a cage of three brass hoops around the ember
+  var headY = top + 0.17;
+  var ring = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.022, 5, 14), bm);
+  ring.position.y = headY; ring.rotation.x = Math.PI / 2; g.add(ring);
+  var hoopA = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.02, 5, 14), bm);
+  hoopA.position.y = headY; g.add(hoopA);
+  var hoopB = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.02, 5, 14), bm);
+  hoopB.position.y = headY; hoopB.rotation.y = Math.PI / 2; g.add(hoopB);
+  var gem = new THREE.Mesh(new THREE.IcosahedronGeometry(0.12, 0), new THREE.MeshBasicMaterial({ color: gemHex }));
+  gem.position.y = headY; g.add(gem);
+  var flame = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.24, 6), new THREE.MeshBasicMaterial({ color: 0xffd27a }));
+  flame.position.y = headY + 0.25; g.add(flame);
   return g;
 }
 function makeBow(size, woodHex) {
@@ -2953,6 +2970,26 @@ function makeBow(size, woodHex) {
   var str = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, size * 1.8, 4),
     new THREE.MeshStandardMaterial({ color: 0xd8d0bb, roughness: 0.9 }));
   str.position.z = -size * 0.44; g.add(str);
+  return g;
+}
+// a bow carried in the weapon hand: turned a quarter about its length so
+// that, once the hand's mount turns it back, it faces forward with the
+// string toward the archer. Named so the rig knows to draw it rather than
+// chop with it.
+function makeHeldBow(size, woodHex) {
+  var g = new THREE.Group();
+  g.name = 'bow';
+  var bow = makeBow(size, woodHex);
+  // the limb's arc is centred on the bow's origin; slide it back so the
+  // hand closes on the middle of the limb, with the string behind it
+  // (and canted a little, top out away from the head, the way archers
+  // hold one, which also shows its curve to the high camera)
+  bow.rotation.set(-0.4, Math.PI / 2, 0);
+  bow.position.x = -size;
+  g.add(bow);
+  var grip = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.14, 6), surfMat('leather', 0x3a2a1a, 0.9, 0));
+  grip.rotation.x = -0.4;
+  g.add(grip);
   return g;
 }
 function makeCleaver(len, bladeHex, gripHex) {
@@ -3654,7 +3691,7 @@ function modelPyromancer() {
     hipR: 0.17, chestR: 0.2, headR: 0.14, neckH: 0.075,
     upperArm: 0.3, foreArm: 0.28, limbR: 0.068,
     hood: true, cape: true, straps: true, eyeColor: 0xffb04a,
-    weapon: makeStaff(0.82, 0x6b4a2a, 0xff9a3c)
+    weapon: makeStaff(1.3, 0x8a5a34, 0xff8a2a)
   });
 }
 function modelRanger() {
@@ -3665,8 +3702,7 @@ function modelRanger() {
     hipR: 0.175, chestR: 0.21, headR: 0.14, neckH: 0.075,
     upperArm: 0.3, foreArm: 0.29, limbR: 0.07,
     hood: true, cape: true, straps: true, bracers: true, eyeColor: 0x3a2a18,
-    offhand: makeBow(0.32, 0x6b4a2a),
-    weapon: makeSword(0.32, 0xc8cdd6, 0x4a3a22)
+    weapon: makeHeldBow(0.36, 0x6b4a2a)
   });
 }
 
@@ -4249,7 +4285,8 @@ function animateActor(ent, dt, moving) {
   // the off-hand is on leg 0's side, so it runs half a cycle behind that
   // leg to swing against it rather than with it
   var swingA = moving ? Math.sin(ent.walkT) * 0.42 : 0;
-  if (ud.armL && !ent.telegraphing) {
+  // (it leaves off while it draws a bow)
+  if (ud.armL && !ent.telegraphing && !(ent.bow && ent.atkAnim > 0)) {
     ud.armL.shoulder.rotation.x = approach(ud.armL.shoulder.rotation.x, -swingA, dt * 9);
     ud.armL.elbow.rotation.x = approach(ud.armL.elbow.rotation.x, -0.28 - Math.max(0, swingA) * 0.5, dt * 9);
   }
@@ -4288,7 +4325,21 @@ function animateActor(ent, dt, moving) {
     ent.atkAnim -= dt;
     if (ent.atkAnim < 1e-4) ent.atkAnim = 0;
     var t = 1 - ent.atkAnim / ent.atkAnimDur;
-    if (ud.armR) {
+    if (ud.armR && ent.bow) {
+      // raise the bow and draw, hold it at full draw, then a small kick as
+      // the arrow goes
+      var bu = Math.min(1, t / 0.35);
+      bu = bu * bu * (3 - 2 * bu);
+      var kick = t > 0.55 ? Math.sin((t - 0.55) / 0.45 * Math.PI) * 0.12 : 0;
+      armPose(ent, ent.swingFrom[0] + (BOW_AIM[0] - ent.swingFrom[0]) * bu - kick,
+              ent.swingFrom[1] + (BOW_AIM[1] - ent.swingFrom[1]) * bu,
+              ent.swingFrom[2] + (BOW_AIM[2] - ent.swingFrom[2]) * bu);
+      if (ud.armL) {
+        var pull = t < 0.55 ? 1 : 1 - (t - 0.55) / 0.45 * 0.6;
+        ud.armL.shoulder.rotation.x = approach(ud.armL.shoulder.rotation.x, BOW_PULL[0], dt * 18);
+        ud.armL.elbow.rotation.x = approach(ud.armL.elbow.rotation.x, BOW_PULL[1] * pull, dt * 18);
+      }
+    } else if (ud.armR) {
       var pose = [0, 0, 0], twist, k;
       if (t < 0.3) {
         // up and over the shoulder, easing in and out
@@ -4310,10 +4361,10 @@ function animateActor(ent, dt, moving) {
     }
   } else {
     if (ud.armR) {
-      var ra = armAim(ent);
-      armPose(ent, approach(ud.armR.shoulder.rotation.x, HOLD[0], dt * 11),
-              approach(ud.armR.elbow.rotation.x, HOLD[1], dt * 11),
-              approach(ra, HOLD[2], dt * 11));
+      var ra = armAim(ent), hold = ent.bow ? BOW_HOLD : HOLD;
+      armPose(ent, approach(ud.armR.shoulder.rotation.x, hold[0], dt * 11),
+              approach(ud.armR.elbow.rotation.x, hold[1], dt * 11),
+              approach(ra, hold[2], dt * 11));
     }
     if (ud.body) ud.body.position.z = approach(ud.body.position.z, 0, dt * 12);
   }
@@ -4328,6 +4379,12 @@ function animateActor(ent, dt, moving) {
 var HOLD = [0, -0.45, 0.6];
 var WIND = [-2.5, -1.2, -2.6];
 var STRIKE = [-0.55, -0.15, 1.9];
+// A bow isn't swung: it is carried upright a little ahead, and a shot
+// raises the bow arm straight out in front while the other hand draws the
+// string back to the cheek, then lets go.
+var BOW_HOLD = [-0.5, -0.45, 0.15];
+var BOW_AIM = [-1.5, -0.05, 0.02];
+var BOW_PULL = [-1.45, -2.5];     // drawing arm: shoulder, elbow
 
 // A weapon is a group hung from the right hand (a bare hand holds only
 // meshes), mounted at a fixed angle the aim has to allow for.
@@ -4340,9 +4397,14 @@ function armInfo(ent) {
   if (ud.armR && ud.armR.hand) {
     var kids = ud.armR.hand.children;
     for (var i = 0; i < kids.length; i++) {
-      if (!kids[i].isMesh) { ent.armed = true; ent.mount = kids[i].rotation.x; break; }
+      if (!kids[i].isMesh) {
+        ent.armed = true; ent.mount = kids[i].rotation.x;
+        ent.bow = kids[i].name === 'bow';
+        break;
+      }
     }
   }
+  if (ent.bow) ent.swingFrom = BOW_HOLD.slice();
 }
 // where the weapon points now
 function armAim(ent) {

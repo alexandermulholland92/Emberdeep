@@ -38,6 +38,12 @@ static float minf(float a, float b) { return a < b ? a : b; }
 static const float kHold[3]   = {  0.f,   -0.45f,  0.6f };
 static const float kWind[3]   = { -2.5f,  -1.2f,  -2.6f };
 static const float kStrike[3] = { -0.55f, -0.15f,  1.9f };
+/* A bow isn't swung: it is carried upright a little ahead, and a shot
+   raises the bow arm straight out in front while the other hand draws the
+   string back to the cheek, then lets go. */
+static const float kBowHold[3] = { -0.5f,  -0.45f,  0.15f };
+static const float kBowAim[3]  = { -1.5f,  -0.05f,  0.02f };
+static const float kBowPull[2] = { -1.45f, -2.5f };   /* drawing arm */
 
 /* Put the weapon arm in a pose. The wrist turns the weapon to its aim;
    a bare hand keeps its wrist straight. */
@@ -112,6 +118,7 @@ void anim_init(ActorAnim *a, const ModelDef *model) {
     a->atkAnimDur = 0.3f;
     a->atkSwing = 1.4f;
     a->armed = 0;
+    a->bow = 0;
     a->mount = 0.f;
     a->chestX = a->pose.rot[JOINT_CHEST][0];
     a->lean = 0.f;
@@ -136,12 +143,16 @@ void anim_init(ActorAnim *a, const ModelDef *model) {
             if (model->nodes[i].parent == hand && model->nodes[i].geom < 0) {
                 a->armed = 1;
                 a->mount = model->nodes[i].rot[0];
+                a->bow = model->nodes[i].joint == JOINT_BOW;
                 break;
             }
     }
-    a->swingFrom[0] = kHold[0];
-    a->swingFrom[1] = kHold[1];
-    a->swingFrom[2] = kHold[2];
+    {
+        const float *hold = a->bow ? kBowHold : kHold;
+        a->swingFrom[0] = hold[0];
+        a->swingFrom[1] = hold[1];
+        a->swingFrom[2] = hold[2];
+    }
 
     /* Every stepping rig's legs are alike, so the first one is measured:
        the thigh, and the foot box hung below the knee. */
@@ -296,7 +307,9 @@ void anim_update(ActorAnim *a, float dt, int moving, int telegraphing,
        put it in step with its own leg, like a pacing camel.) */
     {
         float swingA = moving ? sinf(a->walkT) * 0.42f : 0.f;
-        if (MODEL_HAS(m, JOINT_ARML_S) && !telegraphing) {
+        /* (it leaves off while it draws a bow) */
+        if (MODEL_HAS(m, JOINT_ARML_S) && !telegraphing
+            && !(a->bow && a->atkAnim > 0.f)) {
             p->rot[JOINT_ARML_S][0] =
                 approach(p->rot[JOINT_ARML_S][0], -swingA, dt * 9.f);
             p->rot[JOINT_ARML_E][0] =
@@ -340,7 +353,23 @@ void anim_update(ActorAnim *a, float dt, int moving, int telegraphing,
         a->atkAnim -= dt;
         if (a->atkAnim < 1e-4f) a->atkAnim = 0.f;
         t = 1.f - a->atkAnim / a->atkAnimDur;
-        if (MODEL_HAS(m, JOINT_ARMR_S)) {
+        if (MODEL_HAS(m, JOINT_ARMR_S) && a->bow) {
+            /* raise the bow and draw, hold it at full draw, then a small
+               kick as the arrow goes */
+            float bu = minf(1.f, t / 0.35f), kick, pull;
+            bu = bu * bu * (3.f - 2.f * bu);
+            kick = t > 0.55f ? sinf((t - 0.55f) / 0.45f * API) * 0.12f : 0.f;
+            arm_pose(a, a->swingFrom[0] + (kBowAim[0] - a->swingFrom[0]) * bu - kick,
+                     a->swingFrom[1] + (kBowAim[1] - a->swingFrom[1]) * bu,
+                     a->swingFrom[2] + (kBowAim[2] - a->swingFrom[2]) * bu);
+            if (MODEL_HAS(m, JOINT_ARML_S)) {
+                pull = t < 0.55f ? 1.f : 1.f - (t - 0.55f) / 0.45f * 0.6f;
+                p->rot[JOINT_ARML_S][0] =
+                    approach(p->rot[JOINT_ARML_S][0], kBowPull[0], dt * 18.f);
+                p->rot[JOINT_ARML_E][0] =
+                    approach(p->rot[JOINT_ARML_E][0], kBowPull[1] * pull, dt * 18.f);
+            }
+        } else if (MODEL_HAS(m, JOINT_ARMR_S)) {
             float pose[3], twist;
             int k;
             if (t < 0.3f) {
@@ -370,9 +399,10 @@ void anim_update(ActorAnim *a, float dt, int moving, int telegraphing,
         if (MODEL_HAS(m, JOINT_ARMR_S)) {
             float sh = p->rot[JOINT_ARMR_S][0], elb = p->rot[JOINT_ARMR_E][0];
             float aim = p->rot[JOINT_ARMR_H][0] + sh + elb + a->mount;
-            arm_pose(a, approach(sh, kHold[0], dt * 11.f),
-                     approach(elb, kHold[1], dt * 11.f),
-                     approach(aim, kHold[2], dt * 11.f));
+            const float *hold = a->bow ? kBowHold : kHold;
+            arm_pose(a, approach(sh, hold[0], dt * 11.f),
+                     approach(elb, hold[1], dt * 11.f),
+                     approach(aim, hold[2], dt * 11.f));
         }
         if (MODEL_HAS(m, JOINT_BODY))
             p->bodyZ = approach(p->bodyZ, 0.f, dt * 12.f);
