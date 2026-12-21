@@ -83,6 +83,7 @@ and rebuild.
 | **△** | Ability 2 — unlocked at level 3 |
 | **○** | Ability 3 — unlocked at level 5 |
 | Up / Down | Choose class on the title screen |
+| **START** | Pause menu: resume, save, music volume (high / mid / low / off), quit |
 
 Abilities spend the class resource (Vigor / Mana / Focus), which refills on its
 own, so you can't simply hold every button.
@@ -108,7 +109,11 @@ boss, a gate opens, step into it to descend. Clear floor three to win.
 src/dungeon.c    room + corridor generation, grid collision, wall sliding
 src/actors.c     class/enemy tables, abilities, status effects, AI, progression
 src/render.c     vitaGL drawing — CPU-batched geometry, baked lighting, HUD
-src/texture.c    procedural stone/masonry/hide textures generated at load
+src/texture.c    procedural textures: the shared body/prop surfaces at load, and each
+                 floor's own stone (floor, wall, lower wall, lava glow) on a
+                 worker thread
+src/music.c      the soundtrack: a small software synth playing an exploring
+                 track per floor and a boss-fight track, on its own audio thread
 src/font.c       5x7 bitmap font for the HUD
 src/main.c       entry point, controller input, frame loop, RNG
 tests/host_test.c  desktop harness that plays the game with a pathfinding bot
@@ -146,7 +151,16 @@ make test
 ```
 
 That plays all three classes through all three floors and reports level, kills
-and final state.
+and final state. It also renders the soundtrack for every floor (exploring, a
+boss fight, the kill, exploring again) and checks its levels, silence at the
+start and that nothing clips.
+
+```bash
+make texcheck
+```
+
+Proves every procedural surface, including each floor's stone and lava glow,
+comes out of `texture.c` byte for byte as the browser build makes it.
 
 ```bash
 make check

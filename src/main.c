@@ -3,6 +3,7 @@
    ========================================================== */
 #include "game.h"
 #include "save.h"
+#include "music.h"
 #include <psp2/ctrl.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
@@ -61,6 +62,55 @@ static void menu_input(const Input *in, SceCtrlData *pad, SceCtrlData *prev) {
     if (in->b[0]) ac_start_run(G.classPick);
 }
 
+/* ---------------- music ---------------- */
+/* the pause menu's music setting steps through these, then wraps */
+static const float kMusicSteps[4] = { 0.85f, 0.6f, 0.35f, 0.f };
+static void music_cycle(void) {
+    float v = music_volume();
+    int i, best = 0;
+    for (i = 1; i < 4; i++)
+        if (fabsf(kMusicSteps[i] - v) < fabsf(kMusicSteps[best] - v)) best = i;
+    music_set_volume(kMusicSteps[(best + 1) % 4]);
+}
+
+/* Follow the game: the floor's exploring track, the boss track while a boss
+   is up, a sting when one appears or falls and when the player dies, and
+   silence on the menus - the same cues the browser build uses. */
+static void music_follow(float dt) {
+    static int lastBoss = -1, lastState = ST_CLASS;
+    static float backTo;     /* after a kill, the fight track plays on briefly */
+    int inRun = (G.state == ST_PLAY || G.state == ST_PAUSE);
+    int boss = inRun ? G.bossIdx : -1;
+
+    if (inRun) {
+        music_set_floor(G.depth);
+        if (boss >= 0) {
+            const Enemy *b = &G.en[boss];
+            if (lastBoss < 0) music_sting(STING_BOSS);
+            music_set_mode(MUS_BOSS);
+            if (b->hpMax > 0.f) music_set_rage(1.f - b->hp / b->hpMax);
+            backTo = 0.f;
+        } else {
+            if (lastBoss >= 0) { music_sting(STING_VICTORY); backTo = 1.4f; }
+            if (backTo > 0.f) {
+                backTo -= dt;
+                if (backTo <= 0.f) music_set_mode(MUS_EXPLORE);
+            } else {
+                music_set_mode(MUS_EXPLORE);
+            }
+        }
+    } else {
+        if (G.state == ST_DEAD && lastState != ST_DEAD) music_sting(STING_DEATH);
+        if (G.state == ST_WIN && lastBoss >= 0) music_sting(STING_VICTORY);
+        music_set_mode(MUS_OFF);
+        backTo = 0.f;
+    }
+    /* the frame the final boss dies the state is already ST_WIN, which is
+       why the branch above reads lastBoss from the last in-run frame */
+    lastBoss = boss;
+    lastState = G.state;
+}
+
 /* ---------------- pause ---------------- */
 static void pause_input(const Input *in, SceCtrlData *pad, SceCtrlData *prev) {
     unsigned int pressed = pad->buttons & ~prev->buttons;
@@ -81,6 +131,10 @@ static void pause_input(const Input *in, SceCtrlData *pad, SceCtrlData *prev) {
             break;
         case PAUSE_SAVE:
             G.pauseNote = sv_save() ? "RUN SAVED" : "SAVE FAILED";
+            break;
+        case PAUSE_MUSIC:
+            music_cycle();
+            G.pauseNote = 0;
             break;
         case PAUSE_QUIT:
             /* abandon the run and go back to the class screen; the saved
@@ -105,6 +159,7 @@ int main(void) {
         sceKernelExitProcess(0);
         return 0;
     }
+    music_init();            /* the game runs on in silence if audio will not open */
 
     memset(&G, 0, sizeof G);
     G.state = ST_CLASS;
@@ -145,10 +200,12 @@ int main(void) {
             if (in.b[0]) { G.state = ST_CLASS; }
         }
 
+        music_follow(dt);
         rd_frame(dt);
         prev = pad;
     }
 
+    music_shutdown();
     rd_shutdown();
     sceKernelExitProcess(0);
     return 0;

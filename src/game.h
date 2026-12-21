@@ -36,7 +36,7 @@ enum { CLS_VANGUARD, CLS_PYRO, CLS_RANGER, CLS_COUNT };
 enum { ST_CLASS, ST_PLAY, ST_PAUSE, ST_DEAD, ST_WIN };
 
 /* pause menu entries, in the order they are listed */
-enum { PAUSE_RESUME, PAUSE_SAVE, PAUSE_QUIT, PAUSE_COUNT };
+enum { PAUSE_RESUME, PAUSE_SAVE, PAUSE_MUSIC, PAUSE_QUIT, PAUSE_COUNT };
 
 /* particle / projectile flavours (drive colour only) */
 enum { FX_SPARK, FX_FIRE, FX_BLOOD, FX_BONE, FX_DUST, FX_HEAL, FX_GOLD, FX_FROST, FX_VENOM };

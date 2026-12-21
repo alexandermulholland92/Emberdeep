@@ -28,6 +28,19 @@ enum {
     SURF_COUNT
 };
 
+/* ---- per-floor stone sets (the browser build's PART 0b) ----
+   floor: TEX_FLOOR square, a 2x2 block of tiles (each world tile shows one
+   quarter); wall and low (the grimed lower course): TEX_WORLD square. */
+#define TEX_FLOOR   512
+#define N_FLOORSETS 3
+enum { FSET_FLOOR, FSET_WALL, FSET_LOW, FSET_MAPS };
+
+/* Fill col[FSET_*] with floor `depth`'s colour maps, and glow[FSET_*] (each
+   may be NULL, as may glow itself) with its glow maps: black where nothing
+   glows. Returns a bitmask of (1 << FSET_*) for the maps that do glow, or -1
+   if memory ran out. Pure computation, like tex_gen. */
+int tex_floorset_gen(int depth, unsigned char *col[FSET_MAPS], unsigned char *glow[FSET_MAPS]);
+
 /* edge length of a given surface: TEX_WORLD for the two world surfaces,
    TEX_ACTOR for everything else */
 int  tex_size_of(int surf);
@@ -42,12 +55,20 @@ void tex_gen(int surf, unsigned char *rgba);
 typedef struct {
     GLuint surf[SURF_COUNT];   /* indexed by the SURF_* ids above */
     GLuint white;              /* 1x1, for passes that want no texture */
+    GLuint set[FSET_MAPS];     /* the current floor's stone: floor, wall, lower wall */
+    GLuint setGlow[FSET_MAPS]; /* its glow maps, 0 where nothing glows */
+    int    setDepth;           /* which floor set[] was built for, -1 for none */
 } Textures;
 
 extern Textures gTex;
 
 int  tex_build(void);   /* returns 0 on allocation failure */
 void tex_free(void);
+/* make gTex.set / setGlow hold floor `depth`'s stone. The sets are built on
+   a worker thread that tex_build starts; this waits for that floor's if it is
+   not done yet, then uploads it. Returns 0 (and leaves set[] empty) if
+   memory ran out. */
+int  tex_floorset_load(int depth);
 #endif
 
 #endif

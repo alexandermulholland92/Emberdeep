@@ -13,6 +13,7 @@
 #include "anim.h"
 #include "minimap.h"
 #include "save.h"
+#include "music.h"
 
 #define MAX_BATCH_V   36000
 #define MAX_WORLD_V   70000
@@ -24,7 +25,9 @@ static int    bcount;
 
 /* the world is split by material so each half can bind its own texture */
 static float *fpos, *fcol, *ftex;   int fcount;   /* floor slabs   */
-static float *kpos, *kcol, *ktex;   int kcount;   /* wall blocks   */
+static float *kpos, *kcol, *ktex;   int kcount;   /* upper wall course */
+static float *lpos, *lcol, *ltex;   int lcount;   /* lower wall course */
+static float *gcol;                 /* flat colour for the additive glow pass */
 static unsigned int wgen;      /* gDungeonGen the world mesh was built from */
 
 extern const char *fnt_glyph_rows(char c);   /* font.c: 7 rows of 5 bits */
@@ -120,11 +123,11 @@ static void push_vert(float *vp, float *cp, float *tp, int *n,
 }
 
 /* an axis-aligned box, optionally spun about Y, written into a target buffer */
-static void emit_box(float *vp, float *cp, float *tp, int *n, int cap,
-                     float cx, float cy, float cz,
-                     float sx, float sy, float sz, float rotY,
-                     float r, float g, float b, float a, float lightMul,
-                     float uvScale) {
+static void emit_box_uv(float *vp, float *cp, float *tp, int *n, int cap,
+                        float cx, float cy, float cz,
+                        float sx, float sy, float sz, float rotY,
+                        float r, float g, float b, float a, float lightMul,
+                        float u0, float v0, float uvScale) {
     float ca = cosf(rotY), sa = sinf(rotY);
     static const float qu[4] = { 0.f, 1.f, 1.f, 0.f };
     static const float qv[4] = { 0.f, 0.f, 1.f, 1.f };
@@ -142,12 +145,54 @@ static void emit_box(float *vp, float *cp, float *tp, int *n, int cap,
             py[k] = cy + ly;
             pz[k] = cz - lx * sa + lz * ca;
         }
-        push_vert(vp, cp, tp, n, px[0], py[0], pz[0], fr, fg, fb, a, qu[0]*uvScale, qv[0]*uvScale);
-        push_vert(vp, cp, tp, n, px[1], py[1], pz[1], fr, fg, fb, a, qu[1]*uvScale, qv[1]*uvScale);
-        push_vert(vp, cp, tp, n, px[2], py[2], pz[2], fr, fg, fb, a, qu[2]*uvScale, qv[2]*uvScale);
-        push_vert(vp, cp, tp, n, px[0], py[0], pz[0], fr, fg, fb, a, qu[0]*uvScale, qv[0]*uvScale);
-        push_vert(vp, cp, tp, n, px[2], py[2], pz[2], fr, fg, fb, a, qu[2]*uvScale, qv[2]*uvScale);
-        push_vert(vp, cp, tp, n, px[3], py[3], pz[3], fr, fg, fb, a, qu[3]*uvScale, qv[3]*uvScale);
+        push_vert(vp, cp, tp, n, px[0], py[0], pz[0], fr, fg, fb, a, u0 + qu[0]*uvScale, v0 + qv[0]*uvScale);
+        push_vert(vp, cp, tp, n, px[1], py[1], pz[1], fr, fg, fb, a, u0 + qu[1]*uvScale, v0 + qv[1]*uvScale);
+        push_vert(vp, cp, tp, n, px[2], py[2], pz[2], fr, fg, fb, a, u0 + qu[2]*uvScale, v0 + qv[2]*uvScale);
+        push_vert(vp, cp, tp, n, px[0], py[0], pz[0], fr, fg, fb, a, u0 + qu[0]*uvScale, v0 + qv[0]*uvScale);
+        push_vert(vp, cp, tp, n, px[2], py[2], pz[2], fr, fg, fb, a, u0 + qu[2]*uvScale, v0 + qv[2]*uvScale);
+        push_vert(vp, cp, tp, n, px[3], py[3], pz[3], fr, fg, fb, a, u0 + qu[3]*uvScale, v0 + qv[3]*uvScale);
+    }
+}
+static void emit_box(float *vp, float *cp, float *tp, int *n, int cap,
+                     float cx, float cy, float cz,
+                     float sx, float sy, float sz, float rotY,
+                     float r, float g, float b, float a, float lightMul,
+                     float uvScale) {
+    emit_box_uv(vp, cp, tp, n, cap, cx, cy, cz, sx, sy, sz, rotY,
+                r, g, b, a, lightMul, 0.f, 0.f, uvScale);
+}
+/* An unrotated wall block whose sides each show the texture once, upright:
+   left to right as seen from outside the face, top of the image at the top
+   of the face (the floor sets draw their grime at the bottom of the image). */
+static void emit_wall_box(float *vp, float *cp, float *tp, int *n, int cap,
+                          float cx, float cy, float cz, float sx, float sy, float sz,
+                          float r, float g, float b, float lightMul) {
+    int f, k;
+    if (*n + 36 > cap) return;
+    for (f = 0; f < 6; f++) {
+        float sh = kFaceShade[f] * lightMul;
+        float fr = r * sh, fg = g * sh, fb = b * sh;
+        float px[4], py[4], pz[4], tu[4], tv[4];
+        static const int order[6] = { 0, 1, 2, 0, 2, 3 };
+        int q;
+        for (k = 0; k < 4; k++) {
+            float lx = kCubeFace[f][k * 3], ly = kCubeFace[f][k * 3 + 1], lz = kCubeFace[f][k * 3 + 2];
+            px[k] = cx + lx * sx * 0.5f;
+            py[k] = cy + ly * sy * 0.5f;
+            pz[k] = cz + lz * sz * 0.5f;
+            switch (f) {
+                case 0:  tu[k] = (1.f - lz) * 0.5f; break;   /* +X */
+                case 1:  tu[k] = (1.f + lz) * 0.5f; break;   /* -X */
+                case 4:  tu[k] = (1.f + lx) * 0.5f; break;   /* +Z */
+                case 5:  tu[k] = (1.f - lx) * 0.5f; break;   /* -Z */
+                default: tu[k] = (1.f + lx) * 0.5f; break;   /* top and bottom */
+            }
+            tv[k] = (f == 2 || f == 3) ? (1.f + lz) * 0.5f : (1.f - ly) * 0.5f;
+        }
+        for (q = 0; q < 6; q++) {
+            k = order[q];
+            push_vert(vp, cp, tp, n, px[k], py[k], pz[k], fr, fg, fb, 1.f, tu[k], tv[k]);
+        }
     }
 }
 static void box(float cx, float cy, float cz, float sx, float sy, float sz,
@@ -172,10 +217,19 @@ static void ground_quad(float cx, float cz, float size,
 typedef struct { float r, g, b; } Col;
 static Col col_of(float r, float g, float b) { Col c; c.r = r; c.g = g; c.b = b; return c; }
 
+/* each floor's stone carries its own colour now (texture.c's floor sets),
+   so these only set how bright it sits under the baked light */
 static const float kFloorTint[N_FLOORS][3] = {
-    { 0.42f, 0.37f, 0.30f }, { 0.40f, 0.40f, 0.36f }, { 0.34f, 0.17f, 0.15f }
+    { 0.82f, 0.80f, 0.78f }, { 0.74f, 0.74f, 0.72f }, { 0.92f, 0.80f, 0.76f }
 };
 static const float kWallTint[N_FLOORS][3] = {
+    { 0.52f, 0.51f, 0.54f }, { 0.44f, 0.44f, 0.43f }, { 0.64f, 0.56f, 0.56f }
+};
+/* the old near-white surfaces, if the floor sets could not be built */
+static const float kFloorTintPlain[N_FLOORS][3] = {
+    { 0.42f, 0.37f, 0.30f }, { 0.40f, 0.40f, 0.36f }, { 0.34f, 0.17f, 0.15f }
+};
+static const float kWallTintPlain[N_FLOORS][3] = {
     { 0.20f, 0.18f, 0.22f }, { 0.19f, 0.20f, 0.23f }, { 0.20f, 0.12f, 0.12f }
 };
 static const float kTorch[N_FLOORS][3] = {
@@ -243,12 +297,16 @@ static float baked_light(float x, float z) {
     return best;
 }
 
+static int sSets;   /* 1 while the current floor's stone sets are loaded */
+
 static void build_world(void) {
     int gx, gy;
-    const float *ft = kFloorTint[G.depth];
-    const float *wt = kWallTint[G.depth];
+    const float *ft, *wt;
     const float *tc = kTorch[G.depth];
-    fcount = 0; kcount = 0;
+    sSets = tex_floorset_load(G.depth);
+    ft = sSets ? kFloorTint[G.depth] : kFloorTintPlain[G.depth];
+    wt = sSets ? kWallTint[G.depth] : kWallTintPlain[G.depth];
+    fcount = 0; kcount = 0; lcount = 0;
     collect_torches();
     for (gx = 0; gx < GRID; gx++) {
         for (gy = 0; gy < GRID; gy++) {
@@ -259,9 +317,17 @@ static void build_world(void) {
                 float wr = ft[0] * j * L + tc[0] * (L - 0.30f) * 0.10f;
                 float wg = ft[1] * j * L + tc[1] * (L - 0.30f) * 0.10f;
                 float wb = ft[2] * j * L + tc[2] * (L - 0.30f) * 0.10f;
-                emit_box(fpos, fcol, ftex, &fcount, MAX_WORLD_V,
-                         wx, -0.04f, wz, CELL - 0.09f, 0.10f, CELL - 0.09f, 0.f,
-                         wr, wg, wb, 1.f, 1.f, 1.f);
+                /* each tile shows one quarter of the slab texture */
+                unsigned int qh = (unsigned int)(gx * 73856093) ^ (unsigned int)(gy * 19349663);
+                int q = (int)((qh >> 4) & 3u);
+                if (sSets)
+                    emit_box_uv(fpos, fcol, ftex, &fcount, MAX_WORLD_V,
+                                wx, -0.04f, wz, CELL - 0.09f, 0.10f, CELL - 0.09f, 0.f,
+                                wr, wg, wb, 1.f, 1.f, (q & 1) * 0.5f, (q >> 1) * 0.5f, 0.5f);
+                else
+                    emit_box(fpos, fcol, ftex, &fcount, MAX_WORLD_V,
+                             wx, -0.04f, wz, CELL - 0.09f, 0.10f, CELL - 0.09f, 0.f,
+                             wr, wg, wb, 1.f, 1.f, 1.f);
             } else {
                 int touching = 0, ox, oy;
                 for (ox = -1; ox <= 1 && !touching; ox++)
@@ -273,10 +339,29 @@ static void build_world(void) {
                 if (touching) {
                     float j = 0.88f + ((gx * 5 + gy * 11) % 9) * 0.028f;
                     float L = baked_light(wx, wz);
-                    /* walls tile the masonry twice over their height */
-                    emit_box(kpos, kcol, ktex, &kcount, MAX_WORLD_V,
-                             wx, WALL_H * 0.5f, wz, CELL, WALL_H, CELL, 0.f,
-                             wt[0] * j * L, wt[1] * j * L, wt[2] * j * L, 1.f, 1.f, 2.f);
+                    if (sSets) {
+                        /* two courses: the grimed lower one and the clean upper
+                           one, each showing its texture once, with a capstone
+                           on top, since the tops are most of what the camera
+                           sees of a wall */
+                        unsigned int qh = (unsigned int)(gx * 19349663) ^ (unsigned int)(gy * 83492791);
+                        int q = (int)((qh >> 4) & 3u);
+                        float cr = ft[0] * 0.55f * j * L, cg = ft[1] * 0.55f * j * L, cb = ft[2] * 0.55f * j * L;
+                        emit_wall_box(lpos, lcol, ltex, &lcount, MAX_WORLD_V,
+                                      wx, WALL_H * 0.25f, wz, CELL, WALL_H * 0.5f, CELL,
+                                      wt[0] * j * L, wt[1] * j * L, wt[2] * j * L, 1.f);
+                        emit_wall_box(kpos, kcol, ktex, &kcount, MAX_WORLD_V,
+                                      wx, WALL_H * 0.75f, wz, CELL, WALL_H * 0.5f, CELL,
+                                      wt[0] * j * L, wt[1] * j * L, wt[2] * j * L, 1.f);
+                        emit_box_uv(fpos, fcol, ftex, &fcount, MAX_WORLD_V,
+                                    wx, WALL_H + 0.05f, wz, CELL + 0.08f, 0.10f, CELL + 0.08f, 0.f,
+                                    cr, cg, cb, 1.f, 1.f, (q & 1) * 0.5f, (q >> 1) * 0.5f, 0.5f);
+                    } else {
+                        /* walls tile the masonry twice over their height */
+                        emit_box(kpos, kcol, ktex, &kcount, MAX_WORLD_V,
+                                 wx, WALL_H * 0.5f, wz, CELL, WALL_H, CELL, 0.f,
+                                 wt[0] * j * L, wt[1] * j * L, wt[2] * j * L, 1.f, 1.f, 2.f);
+                    }
                 }
             }
         }
@@ -287,21 +372,36 @@ static void build_world(void) {
 /* the world mesh is static, so relight it per frame by scaling its colours */
 /* lighting is baked into the vertex colours; the texture modulates on top,
    so each material is one draw call */
+static void draw_part(GLuint tex, const float *vp, const float *cp, const float *tp, int count) {
+    if (count <= 0 || !tex) return;
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glVertexPointer(3, GL_FLOAT, 0, vp);
+    glColorPointer(4, GL_FLOAT, 0, cp);
+    glTexCoordPointer(2, GL_FLOAT, 0, tp);
+    glDrawArrays(GL_TRIANGLES, 0, count);
+}
 static void draw_world(void) {
     glEnable(GL_TEXTURE_2D);
     glEnableClientState(GL_TEXTURE_COORD_ARRAY);
 
-    glBindTexture(GL_TEXTURE_2D, gTex.surf[SURF_FLOOR_STONE]);
-    glVertexPointer(3, GL_FLOAT, 0, fpos);
-    glColorPointer(4, GL_FLOAT, 0, fcol);
-    glTexCoordPointer(2, GL_FLOAT, 0, ftex);
-    glDrawArrays(GL_TRIANGLES, 0, fcount);
+    if (!sSets) {
+        draw_part(gTex.surf[SURF_FLOOR_STONE], fpos, fcol, ftex, fcount);
+        draw_part(gTex.surf[SURF_WALL_MASON], kpos, kcol, ktex, kcount);
+        return;
+    }
+    draw_part(gTex.set[FSET_FLOOR], fpos, fcol, ftex, fcount);
+    draw_part(gTex.set[FSET_WALL], kpos, kcol, ktex, kcount);
+    draw_part(gTex.set[FSET_LOW], lpos, lcol, ltex, lcount);
 
-    glBindTexture(GL_TEXTURE_2D, gTex.surf[SURF_WALL_MASON]);
-    glVertexPointer(3, GL_FLOAT, 0, kpos);
-    glColorPointer(4, GL_FLOAT, 0, kcol);
-    glTexCoordPointer(2, GL_FLOAT, 0, ktex);
-    glDrawArrays(GL_TRIANGLES, 0, kcount);
+    /* lava seams: the glow maps added on top at full strength, so they
+       burn through however dark the baked light leaves the stone */
+    if (gTex.setGlow[FSET_FLOOR] || gTex.setGlow[FSET_WALL] || gTex.setGlow[FSET_LOW]) {
+        glBlendFunc(GL_ONE, GL_ONE);
+        draw_part(gTex.setGlow[FSET_FLOOR], fpos, gcol, ftex, fcount);
+        draw_part(gTex.setGlow[FSET_WALL], kpos, gcol, ktex, kcount);
+        draw_part(gTex.setGlow[FSET_LOW], lpos, gcol, ltex, lcount);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    }
 }
 
 /* ---------------- actors ---------------- */
@@ -623,8 +723,11 @@ static void draw_hud(void) {
 }
 
 static void draw_pause_screen(void) {
-    static const char *kItem[PAUSE_COUNT] = { "RESUME", "SAVE", "QUIT" };
+    static const char *kItem[PAUSE_COUNT] = { "RESUME", "SAVE", "MUSIC", "QUIT" };
     const char *title = "PAUSED";
+    float mv = music_volume();
+    const char *mlabel = mv <= 0.01f ? "MUSIC  OFF" : mv < 0.45f ? "MUSIC  LOW"
+                       : mv < 0.7f ? "MUSIC  MID" : "MUSIC  HIGH";
     const char *hint  = "UP/DOWN CHOOSE   X SELECT   O RESUME";
     int i;
 
@@ -639,7 +742,7 @@ static void draw_pause_screen(void) {
         int sel = (G.pausePick == i);
         hud_rect(330.f, y - 12.f, 300.f, 46.f,
                  sel ? 0.20f : 0.09f, sel ? 0.15f : 0.08f, sel ? 0.10f : 0.10f, 0.9f);
-        hud_text(356.f, y, 2.4f, kItem[i],
+        hud_text(356.f, y, 2.4f, i == PAUSE_MUSIC ? mlabel : kItem[i],
                  sel ? 1.f : 0.75f, sel ? 0.88f : 0.70f, sel ? 0.55f : 0.58f, 1.f);
     }
 
@@ -700,7 +803,16 @@ int rd_init(void) {
     kpos = (float *)malloc(sizeof(float) * MAX_WORLD_V * 3);
     kcol = (float *)malloc(sizeof(float) * MAX_WORLD_V * 4);
     ktex = (float *)malloc(sizeof(float) * MAX_WORLD_V * 2);
-    if (!fpos || !fcol || !ftex || !kpos || !kcol || !ktex) return 0;
+    lpos = (float *)malloc(sizeof(float) * MAX_WORLD_V * 3);
+    lcol = (float *)malloc(sizeof(float) * MAX_WORLD_V * 4);
+    ltex = (float *)malloc(sizeof(float) * MAX_WORLD_V * 2);
+    gcol = (float *)malloc(sizeof(float) * MAX_WORLD_V * 4);
+    if (!fpos || !fcol || !ftex || !kpos || !kcol || !ktex ||
+        !lpos || !lcol || !ltex || !gcol) return 0;
+    {
+        int i;
+        for (i = 0; i < MAX_WORLD_V * 4; i++) gcol[i] = 0.92f;
+    }
 
     vglInit(0x800000);
     glEnable(GL_DEPTH_TEST);
@@ -727,7 +839,9 @@ void rd_shutdown(void) {
     model_cache_free();
     free(fpos); free(fcol); free(ftex);
     free(kpos); free(kcol); free(ktex);
+    free(lpos); free(lcol); free(ltex); free(gcol);
     fpos = fcol = ftex = kpos = kcol = ktex = NULL;
+    lpos = lcol = ltex = gcol = NULL;
 }
 
 void rd_frame(float dt) {
